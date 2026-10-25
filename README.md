@@ -30,7 +30,7 @@ Start **Touchveil** from the application menu. It sits in the tray (e.g. Waybar)
 it with Hyprland, add to `~/.config/hypr/hyprland.conf`:
 
 ```ini
-exec-once = ~/.local/bin/touchveil-overlay
+hl.exec_cmd("~/.local/bin/touchveil-overlay")
 ```
 
 With **more than one monitor**, tell Touchveil which one is the touchscreen in

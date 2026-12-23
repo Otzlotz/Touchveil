@@ -1,8 +1,87 @@
 # Touchveil
 
-A touchscreen overlay for Hyprland. Swipe two fingers in from the edge of the screen and a
-panel with your own buttons, toggles, sliders and displays slides in. While it is open,
-touches only reach the panel. When it is closed, the touchscreen works as usual.
+**A touch manager for Hyprland.** Swipe in from the edge of your touchscreen and a panel
+slides out of a wall of fog: your own buttons, toggles, sliders, displays and graphs, a live
+mirror of your other monitors, an overview of all workspaces and windows, a
+gallery of your apps, a scratchpad to draw on, and live video that other programs send. While the panel is open, touches only reach Touchveil. When it is
+closed, the touchscreen works as usual.
+
+![The control panel slides in from the right edge of a 2560×720 touchscreen](docs/screenshots/panel.png)
+
+## Features
+
+- **Control panel:** buttons, toggles, multi-state switches, sliders and displays that run
+  shell commands, with icons if you like, and
+  graphs of CPU, memory, temperatures, GPU, network or any command, in a
+  grid you lay out yourself, by hand in the config or with the finger in the layout
+  editor (✎). Ready-made widgets for volume, brightness, microphone, media keys, time and
+  battery.
+- **Layout editor:** ✎ next to ✕ turns the panel into an editor. Drag widgets to move
+  them (onto one of the same size swaps the two), drag the corner handle to resize, × to
+  delete, the handle at the panel's edge to make it wider or narrower, ▦ for more or fewer
+  columns and rows, ↶ to undo. *+ Widget* (or a tap on an empty cell) adds a widget of any
+  type or a ready-made one (clock, volume, power profile, CPU graph …); a tap on a widget
+  opens its settings: commands and labels typed with your keyboard, numbers, colors, the
+  lines of a graph and the cases of a switch, and ▶ *Test* to try a command. *Done* writes
+  it into your config (comments stay, the old file is kept as `config.toml.bak`), *Cancel*
+  throws it away.
+- **Mirror:** shows another monitor fullscreen on the touchscreen. Tap and drag on it as
+  if you were there, pinch to zoom, drag two fingers to move. For apps that ignore touch,
+  it can drive the mouse pointer instead.
+- **Workspace overview:** every workspace as a tile with a live preview. Tap one to look
+  at it, or move it to another monitor.
+- **Window overview:** every window as a tile, most recently used first, like Alt+Tab.
+  Tap to look, *Switch* to focus it or move it to another monitor.
+- **Scratchpad:** a note of pages that always stays. Pen, marker, eraser, shapes, lasso,
+  undo, text boxes typed with your keyboard, pictures from the clipboard or a file (traced
+  into vector shapes on request, or cropped); exports to Markdown, SVG, PDF and PNG (one
+  page or all), or copies the note as a picture. Turn pages with three fingers.
+- **Screenshots to mark up:** a hotkey (`touchveil-overlay --screenshot`, e.g.
+  `bind = SUPER, Print, exec, touchveil-overlay --screenshot` in Hyprland) puts a picture
+  of the focused monitor on a new scratchpad page as its background, ready to draw on.
+- **App gallery:** a view of its own (opened by the `apps` widget): the installed apps as
+  large icons that scroll sideways, the selected one big on the left. Tap to select,
+  double-tap to start, on a workspace you pick (Hyprland). Pinch for fewer or more rows.
+  Folders work like on a phone: hold an icon to edit, drag an app onto
+  another to make a folder, onto a folder to put it in, or out of an open folder; tap a
+  folder's name to rename it. While editing, a tap on a folder puts it large on the left
+  as a drop target, and a second finger collects more apps into the one you carry.
+- **Streams:** live video that other programs send through PipeWire (a GStreamer
+  pipeline, OBS's virtual camera, your own program) as tiles with live previews; tap one
+  to see it fullscreen and zoom. Programs can take touches on their stream as well.
+- **Touch apps:** your own programs, games and mods that show a picture on the
+  touchscreen (a stream with `touchveil.mode=app`) get a list of their own and, shown
+  fullscreen, every finger right away, multitouch included. One that asks to be shown
+  gets a box: *Show*, *Always show* or *Not now*. The panel gesture takes you back, and a finger
+  up from the bottom edge opens a bar with the screen and all touch apps to switch. With
+  Touchveil closed, two fingers from there open the same bar (`[switcher]`). An
+  app you leave is told to pause, and *Touch apps* opens it again.
+  The [SDK](Touchveil/crates/sdk/README.md) (`libtouchveil`, for Rust, C, C++, C# and Java) makes
+  one in a few lines: frames in (from the CPU or straight from the GPU), touches out.
+  An app can put buttons over its picture that Touchveil draws, and you can lay your own
+  widgets over any touch app (`[[streams.overlay]]`), e.g. a button that sends a key to
+  the game. `touchveil-check` tests the connection step by step and says what to fix.
+- **Volume panel:** every app that plays sound as a large slider, like a mixing desk,
+  with the default output on top; drag from anywhere on a slider, double-tap for 100 %,
+  mute below. Through PipeWire, no commands to set up. A `volume` widget opens it or is
+  a live slider of the default output.
+- **Your own gestures:** swipes, taps, holds and pinches with three or more fingers
+  anywhere, or swipes from any edge or corner, each running a Hyprland dispatcher or a
+  command (`[[gestures]]`). Swipes can repeat while you drag, e.g. for brightness. A short
+  hint shows what fired.
+- **Tray icon** with *Open overlay*, *Open streams*, *Open touch apps*, *Volume*, *Open scratchpad*, *Screenshot to
+  scratchpad*, *Edit layout*, *Edit config* and *Quit*.
+
+## Screenshots
+
+Taken in a headless Sway at the size of a Corsair Xeneon Edge (2560×720) or 1280×800.
+
+| | |
+|---|---|
+| ![Mirror](docs/screenshots/mirror.png) **Mirror** of another monitor, here a region of it | ![Scratchpad](docs/screenshots/scratchpad.png) **Scratchpad** with pen, marker, shapes and an arrow |
+| ![Workspace overview](docs/screenshots/workspaces.png) **Workspace overview** with live previews | ![Window overview](docs/screenshots/windows.png) **Window overview**, like Alt+Tab |
+| ![Streams](docs/screenshots/streams.png) **Streams** from other programs (GStreamer test pictures) | ![Warning](docs/screenshots/warning.png) **Warnings** as yellow cards, pushed away into a badge |
+| ![Scratchpad text](docs/screenshots/scratchpad-picture.png) **Scratchpad** text box and its options | ![App gallery](docs/screenshots/apps.png) **App gallery**, double tap starts an app |
 
 ## Install
 
@@ -10,68 +89,74 @@ You need Hyprland, Rust 1.92 or newer and a few libraries:
 
 ```sh
 # Arch
-sudo pacman -S --needed rust libxkbcommon fontconfig wayland mesa
+sudo pacman -S --needed rust libxkbcommon fontconfig wayland mesa pipewire clang
 # Debian/Ubuntu
-sudo apt install cargo libxkbcommon-dev libfontconfig-dev libwayland-dev libegl-dev pkg-config
+sudo apt install cargo libxkbcommon-dev libfontconfig-dev libwayland-dev libegl-dev pkg-config \
+    libpipewire-0.3-dev libclang-dev
 # Fedora
-sudo dnf install cargo libxkbcommon-devel fontconfig-devel wayland-devel mesa-libEGL-devel
+sudo dnf install cargo libxkbcommon-devel fontconfig-devel wayland-devel mesa-libEGL-devel \
+    pipewire-devel clang-devel
 ```
 
-Then run:
+PipeWire and clang are only needed for streams; without them, `install.sh` builds
+Touchveil without streams.
 
 ```sh
+cd Touchveil
 ./install.sh
 ```
 
-It builds Touchveil, installs it to `~/.local/bin`, creates your config, sets up access
-to the touchscreen (asks for `sudo` once) and starts the background service.
+This builds Touchveil, installs it to `~/.local/bin`, creates your config, sets up access
+to the touchscreen (asks for `sudo` once) and starts the background service. To start the
+overlay with Hyprland (0.57 and later), add to `~/.config/hypr/hyprland.lua`:
 
-Start **Touchveil** from the application menu. It sits in the tray (e.g. Waybar). To start
-it with Hyprland, add to `~/.config/hypr/hyprland.conf`:
-
-```ini
-hl.exec_cmd("~/.local/bin/touchveil-overlay")
+```lua
+hl.on("hyprland.start", function()
+    hl.exec_cmd("~/.local/bin/touchveil-overlay")
+end)
 ```
 
-With **more than one monitor**, tell Touchveil which one is the touchscreen in
-`~/.config/touchveil/config.toml` (names from `hyprctl monitors`):
-
-```toml
-[overlay]
-monitor = "DP-3"
-```
-
-**Update:** `git pull && ./install.sh` (your config is kept). **Uninstall:**
-`./install.sh --uninstall`.
+**Update:** `git pull && ./install.sh` (your config is kept).
+**Uninstall:** `./install.sh --uninstall`.
 
 ## Use
 
-- **Open:** put two fingers on the right edge and drag them into the screen. A glowing
-  strip shows where the edge is. Let go after about halfway, or just flick quickly.
-- **Close:** push the panel back to the edge, tap next to it, or tap ✕.
-- **Tray icon:** tap it to open the overlay. Its menu has *Open overlay*, *Edit config*
-  and *Quit*.
+| Gesture | What happens |
+|---------|--------------|
+| Two fingers in from the right edge | Opens the panel. Let go after about halfway, or flick. |
+| Two fingers in from the opposite edge | Opens the mirror (with `[mirror] output` set). |
+| Two fingers down from the top edge | Opens the scratchpad. |
+| Push the panel back, tap next to it, or ✕ | Closes it. |
+| In the mirror: pinch / two-finger drag | Zoom / move the picture; a quick drag glides on, a touch stops it. |
+| In the mirror: double tap with two fingers | Zoom in there, or back out to the whole picture. |
+| In the mirror: three fingers sideways | Switch to the next mirrored monitor. |
+| In a stream: one finger / two fingers | Goes to the sending program, if it takes touches / zoom. |
 
-Hard to open? Try these under `[gesture]` in the config, then run
-`systemctl --user restart touchveil-daemon`:
+## Configure
+
+Everything lives in `~/.config/touchveil/config.toml`. It starts as a copy of
+[`config.example.toml`](Touchveil/config.example.toml), which documents every option and
+contains the ready-made widgets. Changes apply the next time you open the overlay (custom
+gestures within two seconds); if the file has a mistake, the old settings stay and the
+overlay shows the error.
+
+The settings you are most likely to need:
 
 ```toml
+[overlay]
+monitor = "DP-3"      # the touchscreen, if you have more than one monitor (hyprctl monitors)
+
 [gesture]
-edge = "right"        # or left, top, bottom, top-left, top-right, bottom-left, bottom-right
-strip_width = 0.06    # wider edge zone (default 0.04)
-fingers = 1           # one finger is enough (default 2)
+edge = "right"        # or left, top, bottom, or a corner
+fingers = 2           # 1 makes it easier to open
+strip_width = 0.04    # wider edge zone = easier to hit
+
+[mirror]
+output = "DP-1"       # the monitor to show in the mirror
 ```
 
-## Customize
-
-Everything is in `~/.config/touchveil/config.toml`. It starts as a copy of
-[`config.example.toml`](config.example.toml), which has comments for every option and
-ready-made widgets for volume, brightness, microphone, media keys, time and battery.
-Changes apply the next time you open the overlay. If the file has a mistake, the overlay
-keeps the old settings and shows the error.
-
-Widgets sit in a grid (default 4 columns × 6 rows). `col`/`row` count from 1, `w`/`h`
-say how many cells a widget covers. Commands run through `sh -c`, so pipes and `&&` work:
+A widget looks like this (`type` is `button`, `toggle`, `switch`, `slider`, `display`, `graph`, `mirror`,
+`workspaces`, `windows`, `apps`, `scratchpad`, `streams`, `touchapps` or `stream`):
 
 ```toml
 [[widget]]
@@ -85,42 +170,81 @@ row = 2
 w = 4
 ```
 
-| Type | Needs | What it does |
-|------|-------|--------------|
-| `button` | `exec` | Runs `exec` when tapped. |
-| `toggle` | `on`, `off`, optional `state` | Runs `on` or `off`; `state` reads the current state (`true`/`false` or exit code). |
-| `slider` | `exec` with `{value}`, optional `value`, `min`, `max`, `step`, `unit` | Runs `exec` while you drag; `value` reads the current value. |
-| `display` | `exec`, optional `interval_ms` | Shows the output of `exec` while the overlay is open. |
+The app gallery (`[apps]`) lists every app with a desktop entry. Rows, favorites and
+folders are kept there; the overlay writes rows and folders back when you change them by
+touch, and leaves the rest of the file as it is:
 
-Every widget can have a `label` and its own `accent` color. Buttons and toggles can have
-`confirm = true` to need a second tap (good for shutdown), and buttons can have
-`close = true` to close the overlay afterwards.
+```toml
+[apps]
+rows = 3                          # 2 to 5; pinch or + / - change and save it
+favorites = ["firefox", "kitty"]  # desktop file ids (file name without .desktop)
+terminal = "kitty"                # for apps that run in a terminal
+folder_preview = 9                # small icons on a folder: 9 or 4
+edit_tint = 0.12                  # accent tint of the background while editing folders
 
-Useful settings:
+[[apps.folder]]
+name = "Games"
+apps = ["steam", "org.prismlauncher.PrismLauncher"]
+```
 
-| Setting | Default | Effect |
-|---------|---------|--------|
-| `[overlay] size` | `0.45` | Panel size as a share of the screen (`1.0` = full screen). |
-| `[overlay] auto_close_s` | `0` | Close after this many seconds without touch (`0` = never). |
-| `[overlay] close_after_action` | `false` | Every button closes the overlay after a tap. |
-| `[overlay] edge_hint` | `true` | The glowing strip at the edge. |
-| `[theme] accent`, `panel`, `font_size`, … | | Colors (`#rrggbb`), sizes and spacing. |
-| `[theme] animation_ms` | `220` | Animation speed, `0` turns animations off. |
+Your own gestures run a Hyprland dispatcher (the text after `hyprctl dispatch`) or a
+command:
+
+```toml
+[[gestures]]
+kind = "swipe"        # swipe, tap, hold or pinch (3+ fingers anywhere), or edge
+fingers = 3
+direction = "left"
+dispatch = "workspace e+1"
+
+[[gestures]]
+kind = "edge"
+edge = "left"
+fingers = 1
+direction = "up"
+exec = "brightnessctl -q set 5%+"
+repeat = 0.05         # again every 5 % of the screen while dragging
+```
 
 ## Troubleshooting
 
-| Problem | Fix |
-|---------|-----|
-| Tray tooltip says "Service not reachable" | `systemctl --user enable --now touchveil-daemon` |
-| No tray icon | Your bar needs a tray (e.g. Waybar's `tray` module). The gesture works without it. |
-| "No read access to /dev/input" | Run `./install.sh` again. |
-| "Multiple monitors …" | Set `monitor = "..."` under `[overlay]` (see Install). |
-| The wrong touch device is used | Set `device = "..."` at the top of the config (name from `libinput list-devices`). |
-| Touches land on the wrong monitor | In Hyprland: `input:touchdevice:output = DP-3`. |
-| Touches in the panel are rotated | Set `rotate = 90` (or `180`, `270`) at the top of the config. |
-| Holding or dragging right at the edge reacts late | Set `arm_window_ms = 90` under `[gesture]`. |
+- **Tray says "Service not reachable":** `systemctl --user enable --now touchveil-daemon`
+- **No read access to /dev/input:** run `./install.sh` again.
+- **Wrong touch device:** set `device = "..."` at the top of the config (`libinput list-devices`).
+- **Touches are rotated:** set `rotate = 90` (or `180`, `270`) at the top of the config.
 
-Logs: `journalctl --user -u touchveil-daemon -f` for the service; start
-`touchveil-overlay` in a terminal to see the overlay's messages.
+- **An app is missing in the gallery:** its desktop entry has `NoDisplay=true`, is
+  limited to other desktops (`OnlyShowIn`), or its `TryExec` program is not installed.
+- **"Layout not saved":** the config changed on disk while the editor was open (edit it
+  again), or the file cannot be written. *Done* keeps the old file as `config.toml.bak`.
+- **"Folders not saved":** the overlay could not write the config file (missing,
+  read-only, or `[apps]` written as an inline table).
+- **"Touchveil was built without streams":** install PipeWire's headers and clang (see
+  Install) and run `./install.sh` again.
+- **A stream is missing:** `pw-cli ls Node` shows what PipeWire has; it needs `media.class`
+  `Video/Source` or `Stream/Output/Video`. Webcams need `[streams] cameras = true`.
 
-How it works, building from source and project details: [DEV.md](DEV.md).
+To try streams, send a test picture:
+
+```sh
+gst-launch-1.0 videotestsrc ! pipewiresink mode=provide \
+    stream-properties="p,media.class=Video/Source,node.description=Test"
+```
+
+How a program of your own takes touches on its stream (`touchveil.input`), and how it
+becomes a touch app, is in [DEV.md](Touchveil/DEV.md#streams).
+
+Logs: `journalctl --user -u touchveil-daemon -f` for the service; run `touchveil-overlay`
+in a terminal for the overlay.
+
+## Development
+
+How it works, building from source and testing: [DEV.md](Touchveil/DEV.md).
+
+## License
+
+Touchveil is licensed under [AGPL-3.0-or-later](LICENSE). The SDK in
+[`Touchveil/crates/sdk`](Touchveil/crates/sdk) is licensed under
+[MIT](Touchveil/crates/sdk/LICENSE-MIT) or
+[Apache-2.0](Touchveil/crates/sdk/LICENSE-APACHE), at your option, so that programs of any
+license can use it.

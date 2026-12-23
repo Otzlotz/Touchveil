@@ -156,7 +156,7 @@ pub fn capture_once(
             let (w, h) = (f.width(), f.height());
             let mut bytes = f.as_bytes().to_vec();
             // A screen has no see-through parts.
-            for px in bytes.chunks_exact_mut(4) {
+            for px in bytes.as_chunks_mut::<4>().0 {
                 px[3] = 255;
             }
             image::RgbaImage::from_raw(w, h, bytes)

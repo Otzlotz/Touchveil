@@ -249,7 +249,7 @@ pub fn blit(dst: &mut Pixmap, src: &Pixmap, s: [f32; 4], d: [f32; 4], opaque: bo
             drow.copy_from_slice(&srow[xs[0] * 4..(xs[0] + xs.len()) * 4]);
             continue;
         }
-        for (dp, &sx) in drow.chunks_exact_mut(4).zip(&xs) {
+        for (dp, &sx) in drow.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
             let sp = &srow[sx * 4..sx * 4 + 4];
             match sp[3] {
                 255 => dp.copy_from_slice(sp),

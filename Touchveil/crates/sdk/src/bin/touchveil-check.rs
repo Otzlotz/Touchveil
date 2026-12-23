@@ -275,7 +275,7 @@ impl Picture {
         } else {
             [24, 32, 52]
         };
-        for (i, px) in self.pixels.chunks_exact_mut(4).enumerate() {
+        for (i, px) in self.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let y = (i as u32 / W) as f32 / H as f32;
             let shade = 1.0 - 0.35 * y;
             px[0] = (bg[0] as f32 * shade) as u8;

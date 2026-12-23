@@ -1,0 +1,146 @@
+# Runs the same checks as locally on every push to main and in every pull request:
+#   cargo fmt --check, cargo clippy -D warnings, cargo test, shellcheck,
+#   the monitor hotplug, workspace overview, scratchpad, screenshot, rotated monitor,
+#   mirror motion, streams, warning, graph and button tests in a headless Sway (tests/*.sh), a build without streams, and a build with the
+#   minimum Rust version (rust-version in Cargo.toml).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: Touchveil
+
+jobs:
+  check:
+    name: fmt, clippy, test, shellcheck, hotplug, workspaces, scratchpad, rotated, mirror motion, streams, warnings, graphs, buttons
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # For the SDK's C# and Java bindings (tests/sdk.sh).
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libfontconfig-dev libwayland-dev libegl-dev shellcheck sway swaybg grim \
+            libpipewire-0.3-dev libclang-dev libgles-dev \
+            pipewire pipewire-bin wireplumber dbus gstreamer1.0-tools gstreamer1.0-pipewire \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            wtype wl-clipboard python3-pil
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Touchveil
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: shellcheck
+        run: shellcheck install.sh tests/*.sh
+
+      - name: Monitor hotplug (headless Sway)
+        run: |
+          cargo build --locked -p touchveil-overlay
+          timeout 120 tests/hotplug.sh
+
+      - name: Workspace overview (headless Sway, fake workspace compositor)
+        run: timeout 300 tests/workspaces.sh
+
+      - name: Scratchpad (headless Sway)
+        run: timeout 300 tests/scratchpad.sh
+
+      - name: Screenshots and pages in the scratchpad (headless Sway)
+        run: timeout 300 tests/screenshot.sh
+
+      - name: Rotated monitors in the mirror (headless Sway)
+        run: timeout 300 tests/rotated.sh
+
+      - name: Double tap, rubber band and fling in the mirror (headless Sway)
+        run: timeout 300 tests/mirror-motion.sh
+
+      - name: Streams (private PipeWire, GStreamer test pictures, headless Sway)
+        run: timeout 300 tests/streams.sh
+
+      - name: Streams with DMA-BUF offered (Mesa's software renderer)
+        run: STREAMS_DMABUF=1 timeout 300 tests/streams.sh
+
+      - name: Touch apps (private PipeWire, a GStreamer touch app, headless Sway)
+        run: timeout 300 tests/touchapps.sh
+
+      - name: SDK, Rust, C++, C#, Java and OpenGL examples as touch apps (headless Sway)
+        run: |
+          cargo build --locked -p touchveil-sdk --lib --examples --bins
+          SDK_BINDINGS=require timeout 400 tests/sdk.sh
+
+      - name: Volume panel (private PipeWire, GStreamer test tones, headless Sway)
+        run: timeout 300 tests/volume.sh
+
+      - name: Custom gestures, overlay side (headless Sway)
+        run: timeout 120 tests/gestures.sh
+
+      - name: Build without streams (no PipeWire)
+        run: cargo clippy -p touchveil-overlay --all-targets --locked --no-default-features -- -D warnings
+
+      - name: Warnings (headless Sway)
+        run: timeout 120 tests/warnings.sh
+
+      - name: Graph widgets (headless Sway)
+        run: timeout 120 tests/graphs.sh
+
+      - name: Buttons and switches (headless Sway)
+        run: timeout 120 tests/buttons.sh
+
+      - name: Layout editor (headless Sway)
+        run: timeout 120 tests/editor.sh
+
+  msrv:
+    name: minimum Rust version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libfontconfig-dev libwayland-dev libegl-dev \
+            libpipewire-0.3-dev libclang-dev
+
+      # Keep in sync with rust-version in Cargo.toml.
+      - uses: dtolnay/rust-toolchain@1.92
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Touchveil
+
+      - name: Check
+        run: cargo check --all-targets --locked

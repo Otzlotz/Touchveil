@@ -1,0 +1,14 @@
+[package]
+name = "touchveil-daemon"
+description = "Takes over the touchscreen, passes normal touches through and controls the overlay with an edge gesture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+evdev = "0.13.2"
+libc = "0.2"
+serde.workspace = true
+toml.workspace = true
+touchveil-common.workspace = true

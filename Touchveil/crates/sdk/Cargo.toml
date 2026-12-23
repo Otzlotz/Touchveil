@@ -1,0 +1,20 @@
+[package]
+name = "touchveil-sdk"
+description = "Show a picture on Touchveil's touchscreen and get its touches (touch apps)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Permissive, so that programs, games and mods of any license can link it.
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "touchveil"
+# rlib for Rust; libtouchveil.so and libtouchveil.a for C, C++ and other languages
+# (include/touchveil.h).
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+# The picture goes to Touchveil as a PipeWire video stream; needs libpipewire and, to
+# build, libclang (as the overlay's streams).
+pipewire = { version = "0.10", features = ["v0_3_34"] }  # trigger_process
+libc = "0.2"

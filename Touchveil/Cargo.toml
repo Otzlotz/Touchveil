@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = ["crates/common", "crates/daemon", "crates/overlay", "crates/sdk"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+# Minimum: Slint 1.18 needs 1.92 (File::try_lock exists since 1.89).
+rust-version = "1.92"
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1.1.8"
+touchveil-common = { path = "crates/common" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# For the SDK's C library (libtouchveil.so, .a): ffi.rs turns panics into errors with
+# catch_unwind, which only works while panics unwind. With `--release` (panic = "abort")
+# a panic would end the program, game or mod that uses it. Output: target/sdk/.
+[profile.sdk]
+inherits = "release"
+panic = "unwind"
+
+# The scratchpad draws a full screen with tiny-skia on every finger move; unoptimized
+# that takes about 100 ms, optimized about 3 ms. Keeps debug builds usable.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3

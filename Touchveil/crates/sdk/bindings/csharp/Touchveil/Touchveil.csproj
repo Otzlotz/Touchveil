@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- C# binding of libtouchveil (include/touchveil.h). Needs libtouchveil.so where the
+       loader finds it (LD_LIBRARY_PATH, next to the program, or a system path). -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Touchveil</RootNamespace>
+    <PackageId>Touchveil.Sdk</PackageId>
+    <Description>Show a picture on Touchveil's touchscreen and get its touches (touch apps)</Description>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+</Project>

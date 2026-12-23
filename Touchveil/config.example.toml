@@ -1,0 +1,592 @@
+# Lives at ~/.config/touchveil/config.toml (install.sh creates it).
+# All fields are optional; the values shown are the defaults.
+
+# Touch device. If unset, the first touchscreen is used. Only needed if there are several:
+# part of the name or a pattern with * (see `libinput list-devices`).
+# device = "wch*touchscreen"
+
+# Default: $XDG_RUNTIME_DIR/touchveil.sock
+# socket = "/run/user/1000/touchveil.sock"
+
+# Rotation of the touchscreen relative to the display: 0 | 90 | 180 | 270.
+# Try this if touches in the overlay land in the wrong place.
+rotate = 0
+
+[gesture]
+# Where the gesture starts and where the panel slides in from:
+#   "left" | "right" | "top" | "bottom"
+#   "top-left" | "top-right" | "bottom-left" | "bottom-right"  (corners, panel comes from the left/right)
+edge = "right"
+strip_width = 0.04      # edge strip, fraction of the screen (0.01 to 0.25); corners are twice as large
+fingers = 2             # fingers required in the strip (1 to the number of slots)
+arm_window_ms = 0       # how long an edge finger waits for the others (ms); 0 = as long as it
+                        # stays on the edge (holding/dragging on the edge then arrives only afterwards)
+travel = 0.35           # distance for 100 % progress, fraction of the screen
+open_threshold = 0.5    # from this progress on, lifting the fingers opens the overlay
+fling = true            # a fast flick opens even below that, a fast flick back cancels
+gather_ms = 60          # only with [[gestures]] away from the edges (see below): how long a
+                        # new finger waits for more (0 to 500 ms); a finger that turns out
+                        # to be no gesture reaches the app with everything it did, just later
+
+[actions]
+# Optional commands on open/close
+# on_open  = ["hyprctl", "dispatch", "workspace", "9"]
+# on_close = ["hyprctl", "dispatch", "workspace", "previous"]
+
+# ============================================================
+#  Overlay (touchveil-overlay)
+#  Changes take effect the next time the overlay opens, no restart needed.
+#  Commands run via `sh -c`, so pipes and && work.
+# ============================================================
+
+[overlay]
+# monitor = "DP-3"          # only needed with multiple monitors (names: hyprctl monitors)
+title = "Touchveil"
+size = 0.45                 # panel width (left/right) or height (top/bottom), 1.0 = full screen
+close_button = true
+edit_button = true          # ✎ left of ✕: lay out the panel with the finger: move, resize,
+                            #   delete widgets, panel size, grid; + Widget (or a tap on an
+                            #   empty cell) adds one from its type or a ready-made one, a tap
+                            #   on a widget edits its settings (text with the keyboard).
+                            #   "Done" writes this file (comments stay, the old one is kept
+                            #   as config.toml.bak). Also in the tray menu: "Edit layout"
+tap_outside_closes = true   # tapping outside the panel closes it
+                            # (pushing the panel back to the edge always closes it)
+show_touches = false        # show touch points (for testing)
+edge_hint = "fog"           # as soon as a finger is in the start zone: "fog" (a fog wall the
+                            # panel comes out of), "glow" (glowing strip) or "off"
+bind_touchscreen = true     # Hyprland: bind the virtual touchscreen to this monitor, so
+                            # passed-on touches land here with several monitors
+veil_blur = true            # Hyprland: blur the desktop behind the open overlay (layer rule
+                            # "touchveil-veil", set at runtime)
+swipe_close = 0.25          # how far (fraction of the panel size) to push it to the edge to close
+auto_close_s = 0            # close after this many seconds without touch, 0 = never
+close_after_action = false  # buttons close the overlay after a tap
+                            # (per button: close = true/false)
+
+[theme]                     # colors: #rgb, #rrggbb or #rrggbbaa
+panel = "#171a21f5"
+dim = 0.55                  # dimming behind the panel (0 to 1)
+dim_color = "#000000"       # color of the dimming
+text = "#f2f2f7"
+muted = "#9aa0ad"           # label color of displays
+widget = "#252a35"
+pressed = "#3a4150"
+accent = "#4d9fff"
+border = "#ffffff14"
+border_width = 1
+radius = 14
+font_size = 22
+gap = 12
+padding = 24
+animation_ms = 220          # open/close in ms, 0 = no animation
+fog = "#dfe6ef"             # color of the fog wall (edge_hint = "fog")
+fog_density = 0.85          # opacity of the fog, 0.3 to 1.4
+shadow = "#00000040"        # soft shadow under raised buttons; "#00000000" turns it off
+raised = 3                  # how far raised buttons stand out, in px (0 to 12); toggles that
+                            # are on stand out fully, plain buttons a little, pressed ones not
+
+[grid]
+columns = 4
+rows = 6
+
+# Mirror of another monitor, shown fullscreen on the touchscreen. Open it with its own
+# edge gesture, a widget of type "mirror" (see below) or the tray menu. ✕ in the top
+# right goes back to the panel (or closes, if the mirror was opened directly).
+# Two fingers zoom (pinch) and move the picture. One finger touches the mirrored monitor
+# through a virtual touchscreen of its own ("touchveil-mirror-dp-1" for DP-1), which the
+# overlay binds to that monitor in Hyprland (again after every Hyprland config reload).
+# Changes to trigger/edge/fingers need: systemctl --user restart touchveil-daemon
+[mirror]
+# output = "DP-1"           # monitor to mirror (names: hyprctl monitors); required for the widget
+# region = [0, 0, 1280, 720] # part of it: x, y, width, height in its logical pixels; unset = all
+fps = 30                    # upper limit; frames are only captured when the picture changes
+cursor = false              # show the mouse cursor in the mirror
+trigger = "edge"            # "edge": own edge gesture + widget + tray; "button": widget + tray only
+# edge = "left"             # edge/corner of the mirror gesture; default: across from [gesture] edge
+# fingers = 2               # fingers for the mirror gesture; default: [gesture] fingers
+max_zoom = 8.0              # largest pinch zoom (1 = no zoom, up to 32)
+double_tap_zoom = 2.5       # a two-finger double tap zooms in to this (and back out); 0 = off
+rubber_band = true          # the picture stretches past its edges and zoom limits, then springs back
+fling = true                # panning with two fingers glides on after they lift; a touch stops it
+# outputs = ["HDMI-A-1"]    # more monitors to switch between (output comes first)
+switch = ["swipe", "button"] # ways to switch: "swipe" (switch_fingers sideways), "button" (next to ✕)
+switch_fingers = 3          # fingers of the switch swipe (3 or more; 2 zoom)
+input = "touch"             # one finger on the picture: "touch" (mirror device) or "pointer"
+                            #   (virtual mouse pointer with the left button held, for apps
+                            #   without touch support; needs no device binding)
+dmabuf = false              # experimental: GPU buffers (DMA-BUF) instead of shared memory;
+                            #   falls back to shared memory when anything is missing
+transform = "auto"          # rotated/flipped monitors: "auto" (from the frame's shape and the
+                            #   compositor), "upright" (frames come upright: Hyprland 0.57+),
+                            #   "output" (turn by the monitor's transform: Sway, older Hyprland)
+bind = true                 # bind the mirror device in Hyprland; false: do it yourself, e.g.
+                            #   hl.device({ name = "touchveil-mirror-dp-1", output = "DP-1",
+                            #               transform = 0 })
+
+# Overview of all workspaces as tiles with previews: a widget of type "workspaces" or the
+# ▦ button in the mirror opens it. One finger scrolls, a tap picks a workspace. One that is
+# shown on a monitor opens the mirror of that monitor; any other is shown live (view
+# only). Its "Switch" button lists the monitors: the workspace moves to the one you tap,
+# is shown there, and the mirror of that monitor takes over (with touch).
+# Needs ext-workspace-v1; previews of hidden workspaces need Hyprland (0.57 and later).
+[workspaces]
+columns = 3                 # tiles per row (1 to 8)
+refresh = 2                 # previews per second of each visible tile; 0 = only on opening
+mode = "everything"         # previews with wallpaper and bars; "windows": only the windows
+special = false             # also list special workspaces (scratchpads)
+button = true               # ▦ button in the mirror view that opens the overview
+
+# Overview of all open windows as tiles with live previews, like Alt+Tab: a widget of type
+# "windows", or the "Windows" tab at the top of the overview (▦ opens the tab used last).
+# One finger scrolls, a tap picks a window. "Switch" lists the monitors: the window's own
+# monitor focuses it there (Hyprland shows its workspace), another monitor moves the
+# window to that monitor's workspace. Then the mirror of that monitor takes over (with
+# touch); on the touchscreen itself the overlay closes.
+# Needs ext-foreign-toplevel-list-v1; previews need ext-image-copy-capture-v1 with the
+# toplevel source; the "recent" order, workspace names and switching need Hyprland.
+[windows]
+columns = 3                 # tiles per row (1 to 8)
+refresh = 2                 # previews per second of each visible tile; 0 = only on opening
+order = "recent"            # most recently used first; "workspace": by monitor and workspace
+tap = "preview"             # a tap shows the window live first; "switch": focus it at once
+
+# Streams: live pictures that other programs send through PipeWire (any node with
+# media.class "Video/Source" or "Stream/Output/Video"), e.g. a GStreamer pipeline
+#   gst-launch-1.0 videotestsrc ! pipewiresink mode=provide \
+#     stream-properties="p,media.class=Video/Source,node.description=Test"
+# OBS's virtual camera, ffmpeg into a v4l2loopback device, or your own program
+# (pipewire-rs, libfunnel). A widget of type "streams" or the tray menu opens the list:
+# tiles with live previews, a tap shows a stream fullscreen (pinch to zoom, ← back to the
+# list, ⏸ pauses, three fingers sideways show the next one). A widget of type "stream"
+# shows one stream as a live tile in the panel. Only connected while shown.
+# A program can take touches on its fullscreen stream: it adds
+#   touchveil.input=unix:/path/to/its.sock
+# to its stream properties and listens there; one finger then reaches it as lines
+# "down <id> <x> <y>", "move <id> <x> <y>", "up <id>" (x, y from 0 to 1 across the
+# picture), two fingers still zoom. See DEV.md, "Streams".
+# Touch apps: a program that adds touchveil.mode=app to its stream properties is listed
+# under "Touch apps" instead (a widget of type "touchapps" or the tray menu). Shown
+# fullscreen, it gets every finger on its picture right away (no zoom, no buttons); the
+# panel gesture ([gesture] edge and fingers, moved inward) leaves it for the panel, and the
+# mirror and scratchpad gestures work over it as well. One finger from the bottom edge
+# opens the switcher ([switcher] below): a bar with the screen and all touch apps to tap. An app that is left
+# is told so and should pause; "Touch apps" opens it again. With
+# touchveil.show=ask it asks to be shown: a box offers Show, Always show and Not now
+# (opening the overlay if needed). See DEV.md, "Touch apps".
+[streams]
+tray = true                 # "Open streams" in the tray menu
+include = []                # only list streams whose title or name matches one of these
+                            #   patterns (* and ? allowed, case ignored); empty = all
+exclude = []                # never list streams that match one of these patterns
+cameras = false             # also list webcams (their light is on while they are shown)
+columns = 3                 # tiles per row (1 to 8)
+tile_fps = 5                # frames per second of the previews and stream widgets (1 to 30)
+fps = 60                    # upper limit of a stream shown fullscreen (1 to 240)
+dmabuf = false              # experimental: also take GPU buffers (DMA-BUF) and import them
+                            #   on the GPU; needed for programs that only send those
+app_mode = true             # touch apps get their own list and every finger; false: they
+                            #   are plain streams
+ask = true                  # a touch app with touchveil.show=ask gets the box (the list of
+                            #   streams stays connected to PipeWire to notice it, without
+                            #   pictures); false: such requests are ignored
+always_show = []            # touch apps (title or name patterns, * and ?) shown without
+                            #   asking; "Always show" in the box adds them here
+touchapps_tray = true       # "Open touch apps" in the tray menu
+
+# Widgets over a touch app shown fullscreen, per app, without the app knowing: on a grid
+# of their own over the whole touchscreen, drawn like the panel's tiles, slightly
+# see-through. Fingers on them do not reach the app. Types: button, toggle, slider,
+# display, switch, graph (fields as in [[widget]] below). A button can instead press one
+# of the app's own buttons (SDK): send = <its number>. They never close the overlay.
+# The first [[streams.overlay]] whose match fits the app's title or name is used.
+# (An app's own buttons, from the SDK, lie over its picture as well.)
+# [[streams.overlay]]
+# match = "My game*"         # title or name pattern of the touch app (* and ?, case ignored)
+# columns = 8                # grid over the whole touchscreen (1 to 32)
+# rows = 5
+# opacity = 0.85             # 0.2 to 1: how much of the picture shows through
+# [[streams.overlay.widget]]
+# type = "button"
+# label = "Map"
+# exec = "hyprctl dispatch sendshortcut , M, class:^(mygame)$"   # a key to the game
+# col = 8
+# row = 1
+# [[streams.overlay.widget]]
+# type = "button"
+# label = "Jump"
+# send = 1                   # presses the app's button 1 (the app hears button 1 down / up)
+# col = 8
+# row = 5
+# [[streams.overlay.widget]]
+# type = "slider"
+# label = "Volume"
+# exec = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value}%"
+# value = "wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{print $2 * 100}'"
+# unit = "%"
+# col = 1
+# row = 5
+# w = 3
+
+# The switcher: a bar with a card for the screen and one for every running touch app; a tap
+# opens it, sideways scrolls. Its edge gesture works like the panel's with Touchveil
+# closed, and over a touch app (there with fewer fingers, as the app has the whole screen).
+# "Screen", a tap next to the bar or pushing it back closes it.
+[switcher]
+gesture = true              # its own edge gesture (daemon restart needed)
+# edge = "bottom"           # edge of that gesture; default: bottom, or the first free one of
+                            #   top, bottom, left, right if another gesture has the bottom
+# fingers = 2               # fingers with Touchveil closed; default: [gesture] fingers
+app_fingers = 1             # fingers over a touch app (1 to 10); the app loses them once they
+                            #   moved inward, so 2 keeps swipes from that edge for the app
+
+# Scratchpad: one note of pages that always stays, drawn with the fingers. Opened by its own edge
+# gesture, a widget of type "scratchpad" or "Open scratchpad" in the tray menu.
+# Toolbar: pen, marker, eraser, lasso, shapes, undo, redo, Export, Clear. Tap the active
+# tool again for its options (colors, line widths, kind of shape) in large fields; tapping
+# the eraser again turns it over (pink rubs out parts, blue removes whole elements). The
+# lasso selects what it encloses: drag it, scale it with two fingers on it, duplicate or
+# delete it. One finger draws, two fingers move and zoom the canvas. A pen line held still for a moment at its end
+# becomes a clean shape (line, rectangle, ellipse). Every change is saved right away to
+# ~/.local/share/touchveil/scratchpad.json. "Export" opens a popup with a preview: pick
+# Markdown + SVG, PDF or PNG and tap "Export" to write a snapshot to `dir` (the note stays; "All n pages" exports every
+# page), or "Copy as picture" to put the page as PNG on the clipboard. "Clear" empties the
+# page (undo brings it back). The bar at the bottom turns pages (‹ › and a popup with all
+# pages).
+[scratchpad]
+dir = ""                    # export folder; "" = Touchveil in your documents folder
+export = ["md", "svg"]      # choice of the export popup at first, by the first format: "md"
+                            #   or "svg" = Markdown + SVG, "pdf", "png"; after that the popup
+                            #   remembers the last choice (scratchpad.export.json next to the note)
+background = "#1e1f24"      # canvas color, also the background of the exports
+pattern = "dots"            # on the canvas only: "dots", "grid", "lines" or "none"
+colors = ["#f2f2f7", "#ff6b6b", "#ffd166", "#06d6a0", "#4dabf7", "#b197fc"]  # up to 12
+snap_shapes = true          # hold a pen line still at its end: it becomes a clean shape
+md_warning = true           # warning when the note no longer fits well into Markdown or PDF (not for PNG)
+tray = true                 # "Open scratchpad" in the tray menu
+gesture = true              # its own edge gesture (daemon restart needed)
+# edge = "top"              # edge of that gesture; default: first free of top, bottom, left, right
+# fingers = 2               # fingers for that gesture; default: [gesture] fingers
+font = ""                   # font of text boxes; "" = the system's sans-serif (restart to apply)
+pick_dirs = ["~/Pictures", "~/Downloads", "~/Documents"]  # folders shown when inserting a file
+page_swipe = true           # swipe sideways with page_fingers fingers to turn pages
+page_fingers = 3            # fingers for that (3 to 5; two fingers move and zoom)
+# Screenshots: `touchveil-overlay --screenshot [MONITOR]` (for a hotkey, e.g. in Hyprland:
+#   bind = SUPER, Print, exec, touchveil-overlay --screenshot), "Screenshot to scratchpad"
+#   in the tray or "Screenshot (new page)" in the picture popup put a picture of a monitor
+#   on a new page as its background. A selected picture's popup can crop it, pin it as
+#   background or loosen it again.
+screenshot_output = "focused"  # "focused", "touch" (the overlay's own) or a name like "DP-1"
+screenshot_cursor = false   # draw the mouse pointer into the screenshot
+screenshot_button = true    # "Screenshot (new page)" in the picture popup
+screenshot_tray = true      # "Screenshot to scratchpad" in the tray menu
+screenshot_dir = ""         # also keep every screenshot as PNG in this folder; "" = no
+
+# Warnings (for example a config error) are shown as yellow cards. They fade out after a
+# while, or push one away with a finger right away. A small yellow "!" stays in the bottom
+# corner on the overlay's side, and a tap on it brings the warnings back. A warning that
+# changes shows up again.
+[warnings]
+dismiss = "fade"            # "fade": fades out by itself or is pushed away; "swipe": only pushed away
+fade_after = 6              # seconds until a warning fades out (dismiss = "fade"), 1 to 600
+badge = true                # leave the yellow "!" in the corner; false: put away for good
+
+# Volume panel: every app that plays sound as a tall slider, like a mixing desk, with the
+# default output as a wide slider on top. Through PipeWire, without commands. Opened by a
+# widget of type "volume" or "Volume" in the tray menu. Drag a slider from anywhere on it
+# (it does not jump to the finger), double tap it for 100 %, the button below mutes.
+# More apps than fit scroll sideways.
+[volume]
+tray = true                 # "Volume" in the tray menu
+max = 100                   # top of the sliders in % (100 to 150; above 100 boosts)
+outputs = true              # also show the other output devices
+inputs = false              # also show microphones and the apps that record
+exclude = []                # never show apps or devices whose name matches one of these
+                            #   patterns (* and ? allowed, case ignored)
+
+# Typing with the real keyboard into scratchpad text boxes and the fields of the layout
+# editor. A held key (letters, Backspace, Delete, arrows) repeats like everywhere else.
+[keyboard]
+repeat = true               # held keys repeat
+repeat_rate = 0             # repeats per second (up to 100); 0 = Hyprland's input:repeat_rate
+repeat_delay = 0            # ms before the first repeat (up to 5000); 0 = Hyprland's input:repeat_delay
+# Custom gestures: each runs a Hyprland dispatcher or a shell command. They work while
+# the overlay is closed and never reach the apps.
+#   kind      "swipe" (default) | "tap" | "hold" | "pinch": 3 or more fingers anywhere
+#             "edge": from an edge or corner like the panel gesture (any number of fingers;
+#             not an edge that [gesture], [mirror] or [scratchpad] already uses)
+#   fingers   default 3 (edge: [gesture] fingers)
+#   direction swipe/edge: "left" | "right" | "up" | "down" (edge default: into the screen)
+#             pinch: "in" (default) | "out"
+#   edge      edge: "left", "top-left", ... like [gesture]
+#   distance  swipe/edge: way until it fires, fraction of the screen (default 0.15)
+#   repeat    swipe/edge: fire again every this much further while dragging (default 0 = once)
+#   hold_ms   hold: how long the fingers rest (default 500)
+#   dispatch  what you would write after `hyprctl dispatch`; with Hyprland's Lua config
+#             (0.57 and later) that is a Lua call, e.g. 'hl.dsp.exec_cmd("foot")'
+#   exec      a shell command instead of dispatch
+#   label     text of the short hint when it fires (default: the dispatcher or command)
+#   feedback  show that hint (default true)
+# A gesture that does not fit (too few fingers, edge taken, ...) is off; a warning says why.
+#
+# [[gestures]]
+# direction = "left"
+# fingers = 3
+# dispatch = "workspace e+1"
+#
+# [[gestures]]
+# direction = "right"
+# fingers = 3
+# dispatch = "workspace e-1"
+#
+# [[gestures]]
+# kind = "edge"
+# edge = "left"
+# fingers = 1
+# direction = "up"
+# exec = "brightnessctl -q set 5%+"
+# repeat = 0.05
+# label = "Brighter"
+#
+# [[gestures]]
+# kind = "tap"
+# fingers = 4
+# dispatch = "togglefloating"
+#
+# [[gestures]]
+# kind = "pinch"
+# fingers = 4
+# direction = "in"
+# dispatch = "killactive"
+
+# Gallery of the installed apps (their desktop entries, like an app launcher): a view of
+# its own, opened by a widget of type "apps" (not a tab of the overview). The icons scroll
+# sideways in a few rows;
+# + and - change the rows; one continuous list. A tap selects an app (shown large on the
+# left), a double tap or "Start" starts it. With Hyprland it first asks on which workspace: the open ones first,
+# then a new (empty) one. The chips at the top filter by favorites and main category.
+[apps]
+rows = 3                    # rows of icons (2 to 5); pinching the icons or + / - change
+                            #   it, and the overlay writes the new value back here
+ask_workspace = true        # ask on which workspace to start (Hyprland); false: start at once
+close_after_launch = true   # close the overlay once the app is started
+terminal = ""               # runs Terminal=true apps, the command is appended, e.g. "kitty"
+                            #   or "alacritty -e"; empty: xdg-terminal-exec, $TERMINAL -e, foot
+prefix = ""                 # put in front of every command, e.g. "uwsm app --"
+favorites = []              # desktop file ids shown first and under ★, e.g. ["firefox"]
+hide = []                   # desktop file ids to leave out
+categories = true           # filter chips for the main categories
+folder_preview = 9          # small icons on a folder tile: 9 (three by three) or 4 (two by two)
+edit_tint = 0.12            # accent tint of the background while editing folders (0 = none, up to 0.5)
+
+# Folders of the gallery, shown as tiles in "All" (a tap opens one). Hold a finger on an
+# icon to edit: drag an app onto another to make a folder, onto a folder to put it in, out
+# of an open folder to take it out; the - on a folder removes it (its apps stay). While
+# editing, a tap on a folder shows it large on the left: drop apps there to put them in.
+# Carrying an app, tap more icons with a second finger to carry them all at once. Tap a
+# folder's name while it is open to rename it. The overlay writes the folders back here
+# (the rest of this file stays as it is); an app is in one folder at most.
+# [[apps.folder]]
+# name = "Games"
+# apps = ["steam", "org.prismlauncher.PrismLauncher"]
+
+# Every widget: type, col, row (from 1), optional w/h (cells, default 1),
+# label, accent (own color) and timeout_ms (command timeout; default 2 s for
+# state/value/sliders, 5 s for displays and toggles, buttons have none).
+# Buttons, toggles and switches: confirm = true only fires on a second tap (within 3 s).
+#
+#
+# Buttons, toggles and the tiles that open a view (mirror, apps, ...) also take
+#   icon = "firefox"      a picture: a name in the icon theme, or the path of a PNG or SVG
+#                         (~/ works). Buttons show it above the label (without a label, only
+#                         the icon), toggles left of it
+#   icon_color = "#fff"   draws the icon as a silhouette in this color, for icons that are hard
+#                         to see on the tile (the layout editor points those out)
+#   font_size = 16        size of the label instead of [theme] font_size (8 to 96)
+# Example:
+#   [[widget]]
+#   type = "button"
+#   label = "Firefox"
+#   icon = "firefox"
+#   font_size = 16
+#   exec = "setsid -f firefox >/dev/null 2>&1"
+#   close = true
+#   col = 1
+#   row = 1
+#
+#   button   exec = "..."                  close = true/false: close afterwards or not
+#   toggle   on = "...", off = "..."       state = "..." prints true/false or uses the exit code;
+#                                          on, the tile takes its accent color; indicator = false
+#                                          hides the small switch on the right
+#   switch   cases = [ {...}, ... ]        a bar with one segment per case, see below
+#   slider   exec = "... {value} ..."      value = "..." reads the start value (first number)
+#            min, max, step, unit
+#   display  exec = "..."                  interval_ms (only while the overlay is open)
+#   graph    series = [ {...}, ... ]       one or more line graphs, see below
+#   mirror   output (optional)             opens the mirror of that monitor, else [mirror] output
+#   workspaces                             opens the overview of all workspaces ([workspaces])
+#   windows                                opens the overview of all windows ([windows])
+#   scratchpad                             opens the scratchpad ([scratchpad])
+#   streams                                opens the list of streams ([streams])
+#   touchapps                              opens the list of touch apps ([streams])
+#   stream   source = "..."                one stream as a live tile; title or name, * and ?
+#                                          allowed; a tap shows it fullscreen
+#   apps                                   opens the gallery of the installed apps ([apps])
+#   volume   mode = "panel" or "master"    panel (default): opens the volume panel ([volume]);
+#                                          master: a slider of the default output that
+#                                          follows changes made elsewhere (needs no commands)
+#
+# Switch: one segment per case, in this order (2 to 8). state = "..." prints the current
+# case: the first case whose value matches it (exactly or with * and ?, case ignored) is
+# marked, else the one with default = true (like default: in a switch statement), else
+# none. A tap on a segment runs its exec and reads state again. Without state the switch
+# remembers the tapped case; initial = "..." (a value or label) is marked at first. Per
+# case: value (default: the label), label, exec, accent (own color when marked), default.
+# In a tile of 2 rows the label goes above the bar. Example:
+#   [[widget]]
+#   type = "switch"
+#   label = "Power profile"
+#   col = 1
+#   row = 1
+#   w = 4
+#   state = "powerprofilesctl get"
+#   cases = [
+#     { value = "power-saver", label = "Saver",    exec = "powerprofilesctl set power-saver" },
+#     { value = "balanced",    label = "Balanced", exec = "powerprofilesctl set balanced" },
+#     { value = "perf*",       label = "Max",      exec = "powerprofilesctl set performance", accent = "#ff6b6b" },
+#     { default = true,        label = "?" },
+#   ]
+#
+# Graph: lines of measured values, the newest at the right edge, the newest values on
+# top. Options: interval_ms (time between samples, default 1000), history (seconds
+# shown, default 60), min (bottom of the scale, default 0), max (top; default 100 if all
+# lines are percentages, else a round number above the largest value), unit (after the
+# values; default that of the first built-in source). Every line (1 to 6) has either
+#   source = "..."   built in, sampled even while the overlay is closed:
+#                    cpu, cpu:N (core N), mem, swap (%), temp (hottest CPU sensor, °C),
+#                    temp:NAME (hwmon NAME, e.g. amdgpu, nvme), gpu, gpu-mem (%, AMD),
+#                    net:rx, net:tx (KB/s; net:rx:IFACE for one interface),
+#                    disk:read, disk:write (MB/s)
+#   exec = "..."     a command; its first number (field = N: the N-th) is the value;
+#                    runs only while the overlay is open, unless always = true
+# and optionally label and color (default: accent, then a fixed palette). Example:
+#   [[widget]]
+#   type = "graph"
+#   label = "CPU / GPU"
+#   col = 1
+#   row = 1
+#   w = 4
+#   h = 2
+#   series = [
+#     { source = "cpu", label = "CPU" },
+#     { exec = "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits", label = "GPU" },
+#   ]
+#
+# The grid below is full; to try the streams, replace e.g. the Screenshot button with:
+#   [[widget]]
+#   type = "streams"
+#   label = "Streams"
+#   col = 1
+#   row = 6
+#   w = 2
+
+[[widget]]
+type = "display"
+label = "Time"
+exec = "date +%H:%M"
+interval_ms = 5000
+col = 1
+row = 1
+w = 2
+
+[[widget]]
+type = "display"
+label = "Battery"
+exec = "cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -1 | sed 's/$/ %/'"
+interval_ms = 30000
+col = 3
+row = 1
+w = 2
+
+[[widget]]
+type = "slider"
+label = "Volume"
+exec = "wpctl set-volume @DEFAULT_AUDIO_SINK@ {value}%"
+value = "wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{print $2 * 100}'"
+unit = "%"
+col = 1
+row = 2
+w = 4
+
+[[widget]]
+type = "slider"
+label = "Brightness"
+exec = "brightnessctl -q set {value}%"
+value = "brightnessctl -m | cut -d, -f4"
+min = 1
+unit = "%"
+col = 1
+row = 3
+w = 4
+
+[[widget]]
+type = "toggle"
+label = "Mic off"
+on = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 1"
+off = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0"
+state = "wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED"
+accent = "#e5534b"
+col = 1
+row = 4
+w = 2
+
+[[widget]]
+type = "toggle"
+label = "Do not disturb"
+on = "makoctl mode -a do-not-disturb"
+off = "makoctl mode -r do-not-disturb"
+state = "makoctl mode | grep -q do-not-disturb"
+col = 3
+row = 4
+w = 2
+
+[[widget]]
+type = "button"
+label = "⏮"
+exec = "playerctl previous"
+col = 1
+row = 5
+
+[[widget]]
+type = "button"
+label = "⏯"
+exec = "playerctl play-pause"
+col = 2
+row = 5
+w = 2
+
+[[widget]]
+type = "button"
+label = "⏭"
+exec = "playerctl next"
+col = 4
+row = 5
+
+[[widget]]
+type = "button"
+label = "Screenshot"
+exec = "sleep 0.3 && grim ~/Pictures/screenshot-$(date +%s).png"
+close = true
+col = 1
+row = 6
+w = 2
+
+[[widget]]
+type = "button"
+label = "Lock"
+exec = "loginctl lock-session"
+close = true
+confirm = true
+col = 3
+row = 6
+w = 2

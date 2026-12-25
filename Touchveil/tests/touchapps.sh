@@ -11,8 +11,9 @@
 #      and "Not now" closes the overlay again,
 #   2. "Show" shows it fullscreen without buttons: the program hears hello and shown,
 #      one finger reaches it at once and two fingers both reach it (no zoom),
-#   3. the panel gesture takes the fingers back (cancel) and leads to the panel; the
-#      program hears hidden,
+#   3. the panel gesture takes the fingers back (cancel) and lays the panel over the app,
+#      which keeps running (no hidden): a tap next to the panel only closes the panel,
+#      "Leave app" leaves the app for the panel (hidden),
 #   4. the "touchapps" widget lists only the touch app, the "streams" widget only the
 #      plain stream,
 #   5. "Always show" writes [streams] always_show, and the next time it is shown without
@@ -26,6 +27,11 @@
 #   8. the scratchpad and the mirror gesture work over an app too, and leave it.
 #   9. with the overlay closed, the switcher comes alone over the screen: it follows the
 #      gesture, "Screen" closes, an app's card shows the app, and the panel is back after.
+#   10. the tray's entries work over an app too, and leave it (it hears hidden).
+#   11. the panel over an app: a button in it works and does not reach the app, one that
+#      closes and pushing the panel away close only the panel, a widget with a view of its
+#      own leaves the app, the panel stays when the app ends; panel_outside = "app" passes
+#      fingers next to it on; panel = "leave" leaves the app at once.
 # With a screenshot dir, grim saves a picture of every step there.
 set -euo pipefail
 
@@ -273,6 +279,7 @@ row = 2
 EOF
 
 "$BIN" --socket "$SOCK" --config "$WORK/config.toml" >"$WORK/overlay.log" 2>&1 &
+OVERLAY_PID=$!
 expect_in "$WORK/overlay.log" "^connected:"
 
 # 1. The touch app appears and asks: the overlay asks the daemon to open.
@@ -319,22 +326,53 @@ done
 grep -q "mirror-map [^o]" "$WORK/daemon.log" && fail "a touch app sent a mirror map"
 echo "ok: Show shows the app, hello and shown, one and two fingers reach it at once"
 
-# 3. Two fingers from the right edge inward: cancel, hidden, the panel.
-printf '%s\n' "down 3 0.99 0.4" "down 4 0.99 0.6" >"$CMDS"
-sleep 0.2
-for x in 0.96 0.93 0.9 0.87; do
-    printf '%s\n' "move 3 $x 0.4" "move 4 $x 0.6" >"$CMDS"
-    sleep 0.1
-done
-printf '%s\n' "up 3" "up 4" >"$CMDS"
-expect_in "$APP_LOG" "^hidden$"
+# 3. Two fingers from the right edge inward: cancel, and the panel over the running app.
+# The panel's margin at its inner edge has the panel's dark blue (the app is black there,
+# with a white ball now and then).
+panel_there() {
+    grim -o HEADLESS-1 -t ppm -g "650,440 1x1" "$WORK/part.ppm"
+    python3 -I -c '
+import sys
+r, g, b = open(sys.argv[1], "rb").read()[-3:]
+sys.exit(not (r < g < b < 60))
+' "$WORK/part.ppm"
+}
+panel_gesture() {
+    printf '%s\n' "down 3 0.99 0.4" "down 4 0.99 0.6" >"$CMDS"
+    sleep 0.2
+    for x in 0.96 0.93 0.9 0.87; do
+        printf '%s\n' "move 3 $x 0.4" "move 4 $x 0.6" >"$CMDS"
+        sleep 0.1
+    done
+    printf '%s\n' "up 3" "up 4" >"$CMDS"
+    sleep 0.5
+}
+panel_gesture
 for f in 3 4; do
-    grep -q "^cancel $f$" "$APP_LOG" || fail "finger $f was not cancelled: $(cat "$APP_LOG")"
+    expect_in "$APP_LOG" "^cancel $f$"
 done
 grep -q "^up 3$" "$APP_LOG" && fail "a cancelled finger was released too"
-sleep 0.5
-shot 3-panel
-echo "ok: the panel gesture cancels the app's fingers and shows the panel"
+grep -q "^hidden$" "$APP_LOG" && fail "the panel over the app hid it"
+expect_picture 300 200 300 400 # the app next to the panel
+panel_there || fail "the panel is not over the app"
+shot 3-panel-over
+# Next to the panel: only the panel closes, and the app gets fingers again.
+closes=$(grep -c "^close$" "$WORK/daemon.log")
+tap 0.2 0.3
+expect_picture 700 200 300 400
+grep -q "^down 0 0.2" "$APP_LOG" && fail "the tap next to the panel reached the app"
+send "down 8 0.75 0.5"
+send "up 8"
+expect_in "$APP_LOG" "^up 8$"
+[ "$(grep -c "^close$" "$WORK/daemon.log")" = "$closes" ] || fail "closing the panel closed the overlay"
+grep -q "^hidden$" "$APP_LOG" && fail "closing the panel hid the app"
+# Leave app (top left in the panel).
+panel_gesture
+tap 0.55 0.07
+expect_in "$APP_LOG" "^hidden$"
+sleep 0.3
+shot 3b-panel
+echo "ok: the panel lies over the running app, a tap next to it goes back, Leave app leaves"
 
 # 4. The lists: touch apps (top widget) has Game only, streams (bottom) Plain only.
 tap 0.75 0.25
@@ -573,4 +611,112 @@ send "switcher-progress 0"
 atlas 6
 send close
 echo "ok: the switcher works alone over the screen"
+
+# 10. The tray's "Open scratchpad" while an app is shown.
+atlas 7
+tray=("org.kde.StatusNotifierItem-$OVERLAY_PID-1" /MenuBar com.canonical.dbusmenu)
+entry=$(busctl --user --json=short call -- "${tray[@]}" GetLayout iias 0 -1 0 | python3 -I -c '
+import json, sys
+for i in json.load(sys.stdin)["data"][1][2]:
+    if i["data"][1].get("label", {}).get("data") == "Open scratchpad":
+        print(i["data"][0])')
+busctl --user call -- "${tray[@]}" Event isvu "$entry" clicked s "" 0
+expect_count "$ATLAS_LOG" 7 "^hidden$"
+send close
+echo "ok: the tray leaves an app"
+
+# 11. The panel over an app, with a button that closes and one that does not.
+sed -i 's/^rows = 2$/rows = 4/' "$WORK/config.toml"
+cat >>"$WORK/config.toml" <<EOF
+[[widget]]
+type = "button"
+label = "Stay"
+exec = "touch $WORK/stay"
+col = 1
+row = 3
+[[widget]]
+type = "button"
+label = "Go"
+exec = "touch $WORK/go"
+close = true
+col = 1
+row = 4
+EOF
+# Rows of the panel: header to 0.11, then four tiles of 0.2 (centres below).
+ROW1=0.23 ROW3=0.67 ROW4=0.88
+wait_file() {
+    for _ in $(seq 50); do [ -e "$1" ] && return 0; sleep 0.1; done
+    fail "$(basename "$1") was not made"
+}
+game
+# Always shown (step 5), so it opens by itself.
+shown=$(grep -c "^shown$" "$APP_LOG")
+send open
+expect_count "$APP_LOG" $((shown + 1)) "^shown$"
+expect_picture 300 200 680 400
+hidden=$(grep -c "^hidden$" "$APP_LOG")
+closes=$(grep -c "^close$" "$WORK/daemon.log")
+downs=$(grep -c "^down 0 " "$APP_LOG")
+panel_gesture
+shot 16-over
+tap 0.75 "$ROW3"
+wait_file "$WORK/stay"
+panel_there || fail "a button that stays closed the panel"
+tap 0.75 "$ROW4"
+wait_file "$WORK/go"
+expect_picture 700 200 300 400
+panel_gesture
+send "down 0 0.75 0.99" # the panel's margin: push it back to its edge
+for x in 0.82 0.9 0.98; do send "move 0 $x 0.99"; done
+send "up 0"
+expect_picture 700 200 300 400
+[ "$(grep -c "^close$" "$WORK/daemon.log")" = "$closes" ] || fail "the panel's ways to close closed the overlay"
+[ "$(grep -c "^hidden$" "$APP_LOG")" = "$hidden" ] || fail "the panel's ways to close hid the app"
+[ "$(grep -c "^down 0 " "$APP_LOG")" = "$downs" ] || fail "a finger on the panel reached the app"
+# A widget with a view of its own leaves the app.
+panel_gesture
+tap 0.75 "$ROW1"
+expect_count "$APP_LOG" $((hidden + 1)) "^hidden$"
+expect_picture 30 130 560 280 # the list
+send close
+# The app ends under the panel: the panel stays.
+atlas_shown=$(grep -c "^shown$" "$ATLAS_LOG")
+atlas $((atlas_shown + 1))
+panel_gesture
+pkill -P $$ -f "node.description=Atlas"
+sleep 1
+rm "$WORK/stay"
+tap 0.75 "$ROW3"
+wait_file "$WORK/stay"
+shot 17-ended
+send close
+# Fingers next to the panel for the app.
+sed -i 's/^\[streams\]$/[streams]\npanel_outside = "app"/' "$WORK/config.toml"
+shown=$(grep -c "^shown$" "$APP_LOG")
+send open
+sleep 0.3
+tap 0.75 "$ROW1"
+tap 0.25 0.3
+expect_count "$APP_LOG" $((shown + 1)) "^shown$"
+expect_picture 300 200 680 400
+panel_gesture
+send "down 6 0.21 0.4"
+send "up 6"
+expect_in "$APP_LOG" "^down 6 0.21"
+rm "$WORK/stay"
+tap 0.75 "$ROW3"
+wait_file "$WORK/stay"
+send close
+# And the way it was before.
+sed -i 's/^panel_outside = "app"$/panel = "leave"/' "$WORK/config.toml"
+hidden=$(grep -c "^hidden$" "$APP_LOG")
+send open
+sleep 0.3
+tap 0.75 "$ROW1"
+tap 0.25 0.3
+expect_count "$APP_LOG" $((shown + 2)) "^shown$"
+panel_gesture
+expect_count "$APP_LOG" $((hidden + 1)) "^hidden$"
+send close
+echo "ok: buttons in the panel over an app, its ways to close, leaving, and both options"
 echo "all touch app tests passed"

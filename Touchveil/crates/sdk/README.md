@@ -3,7 +3,8 @@
 Show a picture on Touchveil's touchscreen from your own program, game or mod, and get
 its touches back. Such a program is a *touch app*: Touchveil lists it under "Touch
 apps", and shown fullscreen every finger on it goes straight to the program
-(multitouch, no zoom, no delay). Touchveil's panel gesture leaves it.
+(multitouch, no zoom, no delay). Touchveil's panel gesture lays the panel over it while it
+keeps running; "Leave app" there leaves it.
 
 Needs a running PipeWire and Touchveil 0.3 or later with touch apps. License: MIT OR
 Apache-2.0 (link it from programs of any license).

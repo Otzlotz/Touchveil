@@ -204,7 +204,7 @@ impl Overlay {
     fn st_input_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         let (sx, sy) = self.viewport.to_source(x, y)?;
         let (w, h) = self.viewport.source();
-        (w > 0.0 && h > 0.0).then(|| (sx / w, sy / h))
+        (w > 0.0 && h > 0.0).then_some((sx / w, sy / h))
     }
 
     /// A finger came down on the stream's picture. Returns whether it goes to the

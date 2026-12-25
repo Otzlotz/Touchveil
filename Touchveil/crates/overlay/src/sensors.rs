@@ -134,7 +134,7 @@ impl Probe {
             Source::GpuMem => {
                 let used = gpu_file(r, "mem_info_vram_used")?;
                 let total = gpu_file(r, "mem_info_vram_total")?;
-                (total > 0.0).then(|| 100.0 * used / total)
+                (total > 0.0).then_some(100.0 * used / total)
             }
             Source::Cpu(core) => {
                 let now_counts = cpu_times(r, *core)?;

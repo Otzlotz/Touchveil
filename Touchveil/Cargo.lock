@@ -4438,6 +4438,7 @@ name = "touchveil-overlay"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "evdev",
  "fontdb",
  "image",
  "ksni",
@@ -4461,6 +4462,7 @@ dependencies = [
  "wayland-scanner",
  "wayland-server",
  "wl-clipboard-rs",
+ "zbus",
  "zune-core",
  "zune-jpeg",
 ]

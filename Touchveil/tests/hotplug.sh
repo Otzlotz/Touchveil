@@ -7,7 +7,8 @@
 # listener on the socket stands in for the daemon. Checks that the overlay
 #   1. waits for a monitor that is plugged in later,
 #   2. starts over after its monitor was unplugged and waits for it again,
-#   3. stays with its monitor after a restart instead of moving to the only one left.
+#   3. stays with its monitor after a restart instead of moving to the only one left,
+#   4. takes one of several monitors when none is configured.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -119,5 +120,21 @@ expect "Monitor $TOUCH is gone, starting over."
 expect "\"$TOUCH\" does not exist.*Waiting until it is plugged in"
 grep -q "^Monitor: $OTHER" "$WORK/overlay.log" && fail "overlay moved to $OTHER"
 echo "ok: stays with its monitor after a restart"
+
+stop_overlay
+
+# 4. Several monitors and none configured: one is taken (Sway's have no size and are not
+# built in, so as a guess), and it stays a guess after a restart.
+plug >/dev/null
+start_overlay
+expect "Cannot tell which one is the touchscreen, using the first"
+expect "^connected:"
+FIRST=$(sed -n 's/^Monitor: //p' "$WORK/overlay.log")
+swaymsg -q output "$FIRST" unplug
+expect "Monitor $FIRST is gone, starting over."
+expect "\"$FIRST\" does not exist.*Waiting until it is plugged in"
+tr '\0' ' ' < "/proc/$OVERLAY_PID/cmdline" | grep -q -- "--guessed-monitor $FIRST" \
+    || fail "the guess was not kept as one"
+echo "ok: several monitors without a choice"
 
 echo "hotplug: all passed"

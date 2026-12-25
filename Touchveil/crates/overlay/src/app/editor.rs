@@ -272,6 +272,7 @@ impl Overlay {
         let Some(ev) = self.edit.take() else {
             return;
         };
+        self.unwarn(super::tray::TRAY_WARNING);
         self.set("edit-on", Value::Bool(false));
         self.set("edit-ghost-on", Value::Bool(false));
         self.set("edit-size-on", Value::Bool(false));

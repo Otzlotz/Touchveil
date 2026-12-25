@@ -21,7 +21,7 @@
 #      one, a finger on a button and one on the picture at once each reach their own,
 #      a finger sliding off cancels the press, and no finger on a button reaches the
 #      picture (not the OpenGL example, it has no buttons),
-#   5. the panel gesture cancels its fingers and it hears hidden,
+#   5. the panel gesture cancels its fingers and Leave app in the panel makes it hear hidden,
 #   6. when it quits, its stream goes away.
 # Before them, the connection test touchveil-check: --quick without and with the
 # overlay, then the whole check with the touches it asks for.
@@ -389,11 +389,14 @@ run_example() {
         sleep 0.1
     done
     printf '%s\n' "up 3" "up 4" >"$CMDS"
+    grep -q "^hidden$" "$log" && fail "$name: the panel over the app hid it"
+    sleep 0.5
+    tap 0.55 0.07 # Leave app
     expect_in "$log" "^hidden$"
     for f in 3 4; do
         grep -q "^cancel $f$" "$log" || fail "$name: finger $f not cancelled: $(cat "$log")"
     done
-    echo "ok: $name: the panel gesture cancels its fingers, it hears hidden"
+    echo "ok: $name: the panel gesture cancels its fingers, Leave app hides it"
 
     kill "$pid"
     wait "$pid" 2>/dev/null || true

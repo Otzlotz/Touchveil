@@ -1,10 +1,8 @@
 //! Touch interaction: hit testing and what touching down, dragging and lifting do.
 
 use super::{Overlay, Target, Touch};
-use crate::config::Kind;
-use crate::link::send_to_daemon;
+use crate::config::{AppOutside, Kind};
 use layer_shika::slint_interpreter::Value;
-use touchveil_common::ToDaemon;
 
 impl Overlay {
     /// Normalized coordinates from the daemon -> window coordinates in logical pixels.
@@ -16,6 +14,9 @@ impl Overlay {
         // Warnings lie above everything else.
         if let Some(h) = self.warn_hit(x, y) {
             return Target::Warn(h);
+        }
+        if self.config_box.shown() {
+            return Target::ConfigBox(self.config_box.hit(x, y));
         }
         // Then the box that asks for a touch app.
         if self.tapps.asking() {
@@ -36,6 +37,9 @@ impl Overlay {
         if self.vol.on {
             return self.vol_target(x, y);
         }
+        if self.tapps.panel_over() {
+            return self.panel_target(x, y);
+        }
         if self.st_app_shown() {
             // Widgets and buttons over the touch app, else the picture.
             return self.sov_target(x, y).unwrap_or(Target::Mirror);
@@ -53,10 +57,21 @@ impl Overlay {
                 Target::Mirror
             };
         }
+        self.panel_target(x, y)
+    }
+
+    /// What a finger on the panel or next to it hits.
+    fn panel_target(&self, x: f32, y: f32) -> Target {
         if self.editing() {
             return self.edit_target(x, y);
         }
         if !self.layout.panel.contains(x, y) {
+            if self.tapps.panel_over() {
+                return match self.cfg.streams.panel_outside {
+                    AppOutside::Close => Target::Outside,
+                    AppOutside::App => self.sov_target(x, y).unwrap_or(Target::Mirror),
+                };
+            }
             return if self.cfg.overlay.tap_outside_closes {
                 Target::Outside
             } else {
@@ -69,6 +84,9 @@ impl Overlay {
         }
         if self.layout.edit.is_some_and(|c| c.contains(px, py)) {
             return Target::Edit;
+        }
+        if self.tapps.panel_over() && self.layout.leave.is_some_and(|c| c.contains(px, py)) {
+            return Target::LeaveApp;
         }
         match self.layout.widget_at(px, py) {
             // Displays are not interactive; the panel can be pushed away from there.
@@ -121,6 +139,7 @@ impl Overlay {
             Target::AppButton(id) => self.app_button_down(slot, id),
             Target::Close => self.set("close-pressed", Value::Bool(true)),
             Target::Edit => self.set("edit-pressed", Value::Bool(true)),
+            Target::LeaveApp => self.set("leave-pressed", Value::Bool(true)),
             Target::Editor(hit) => self.edit_down(hit, x, y),
             Target::MirrorClose => self.set("mclose-pressed", Value::Bool(true)),
             Target::MirrorSwitch => self.set("mswitch-pressed", Value::Bool(true)),
@@ -134,6 +153,7 @@ impl Overlay {
             Target::AppsGrid { .. } => self.apps_down(x, y),
             Target::Apps(hit) => self.apps_press(Some(hit)),
             Target::TappAsk(hit) => self.tapp_down(hit),
+            Target::ConfigBox(hit) => self.config_box_press(Some(hit)),
             Target::Switcher { .. } => self.sw_down(x, y),
             _ => {}
         }
@@ -177,11 +197,15 @@ impl Overlay {
                 let inside = self.layout.edit.is_some_and(|c| c.contains(px, py));
                 self.set("edit-pressed", Value::Bool(inside));
             }
+            Target::LeaveApp => {
+                let inside = self.layout.leave.is_some_and(|c| c.contains(px, py));
+                self.set("leave-pressed", Value::Bool(inside));
+            }
             Target::Editor(hit) => self.edit_move(hit, x, y),
             // Panel follows the finger back to the edge.
             Target::Panel { start } => {
                 let out = self.layout.pushed_out(start, (x, y));
-                self.follow(1.0 - out as f64);
+                self.move_panel(1.0 - out as f64, true);
             }
             Target::MirrorClose => {
                 let inside = self.layout.mirror_close.contains(x, y);
@@ -215,6 +239,10 @@ impl Overlay {
             }
             Target::Warn(h) => self.warn_move(h, x, y),
             Target::TappAsk(hit) => self.tapp_move(hit, x, y),
+            Target::ConfigBox(hit) => {
+                let inside = self.config_box.hit(x, y) == hit;
+                self.config_box_press(inside.then_some(hit));
+            }
             Target::Switcher { .. } => self.sw_move(slot, x, y),
             Target::Outside | Target::None => {}
         }
@@ -241,13 +269,19 @@ impl Overlay {
             Target::Close => {
                 self.set("close-pressed", Value::Bool(false));
                 if self.layout.close.is_some_and(|c| c.contains(px, py)) {
-                    send_to_daemon(&self.writer, ToDaemon::Close);
+                    self.close_panel();
                 }
             }
             Target::Edit => {
                 self.set("edit-pressed", Value::Bool(false));
                 if self.layout.edit.is_some_and(|c| c.contains(px, py)) {
                     self.edit_start();
+                }
+            }
+            Target::LeaveApp => {
+                self.set("leave-pressed", Value::Bool(false));
+                if self.layout.leave.is_some_and(|c| c.contains(px, py)) {
+                    self.leave_app();
                 }
             }
             Target::Editor(hit) => self.edit_up(hit, t.x, t.y),
@@ -262,13 +296,13 @@ impl Overlay {
                 }
             }
             Target::Outside if !self.layout.panel.contains(t.x, t.y) => {
-                send_to_daemon(&self.writer, ToDaemon::Close)
+                self.close_panel();
             }
             Target::Panel { start } => {
                 if self.layout.pushed_out(start, (t.x, t.y)) >= self.cfg.overlay.swipe_close {
-                    send_to_daemon(&self.writer, ToDaemon::Close);
+                    self.close_panel();
                 } else {
-                    self.glide_to(1.0); // snap back
+                    self.move_panel(1.0, false); // snap back
                 }
             }
             Target::MirrorSwitch => {
@@ -308,6 +342,7 @@ impl Overlay {
             }
             Target::Warn(h) => self.warn_up(h, t.x, t.y),
             Target::TappAsk(hit) => self.tapp_up(hit, t.x, t.y),
+            Target::ConfigBox(hit) => self.config_box_up(hit, t.x, t.y),
             target @ Target::Switcher { .. } => self.sw_up(target, t.x, t.y),
             Target::Outside | Target::None => {}
         }
@@ -356,6 +391,7 @@ impl Overlay {
         self.st_input_end();
         self.sov_release();
         self.tapp_release();
+        self.config_box_press(None);
         self.sw_release();
         self.touches.clear();
         self.pinch = None;
@@ -368,6 +404,7 @@ impl Overlay {
         }
         self.set("close-pressed", Value::Bool(false));
         self.set("edit-pressed", Value::Bool(false));
+        self.set("leave-pressed", Value::Bool(false));
         self.edit_release();
         self.set("mclose-pressed", Value::Bool(false));
         self.set("mswitch-pressed", Value::Bool(false));

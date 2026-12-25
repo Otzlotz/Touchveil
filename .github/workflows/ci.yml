@@ -1,13 +1,13 @@
-# Runs the same checks as locally on every push to main and in every pull request:
+# Runs the same checks as locally on every push to master and in every pull request:
 #   cargo fmt --check, cargo clippy -D warnings, cargo test, shellcheck,
 #   the monitor hotplug, workspace overview, scratchpad, screenshot, rotated monitor,
-#   mirror motion, streams, warning, graph and button tests in a headless Sway (tests/*.sh), a build without streams, and a build with the
+#   mirror motion, streams, warning, graph, button and tray tests in a headless Sway (tests/*.sh), a build without streams, and a build with the
 #   minimum Rust version (rust-version in Cargo.toml).
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
 
 permissions:
@@ -23,7 +23,7 @@ defaults:
 
 jobs:
   check:
-    name: fmt, clippy, test, shellcheck, hotplug, workspaces, scratchpad, rotated, mirror motion, streams, warnings, graphs, buttons
+    name: fmt, clippy, test, shellcheck, hotplug, workspaces, scratchpad, rotated, mirror motion, streams, warnings, graphs, buttons, tray
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +45,7 @@ jobs:
             libpipewire-0.3-dev libclang-dev libgles-dev \
             pipewire pipewire-bin wireplumber dbus gstreamer1.0-tools gstreamer1.0-pipewire \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-            wtype wl-clipboard python3-pil
+            wtype wl-clipboard python3-pil python3-dbus python3-gi xdg-utils
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -121,6 +121,15 @@ jobs:
 
       - name: Layout editor (headless Sway)
         run: timeout 120 tests/editor.sh
+
+      - name: Update of the config's explanations (headless Sway)
+        run: timeout 120 tests/config-update.sh
+
+      - name: Tray (headless Sway)
+        run: timeout 180 tests/tray.sh
+
+      - name: Tray icon (headless Sway)
+        run: timeout 120 tests/tray-icon.sh
 
   msrv:
     name: minimum Rust version

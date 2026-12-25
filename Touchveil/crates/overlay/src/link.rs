@@ -57,8 +57,10 @@ pub fn spawn_reader(path: PathBuf, tx: Sender<Msg>, writer: Writer) {
     });
 }
 
-pub fn send_to_daemon(writer: &Writer, msg: ToDaemon) {
-    if let Some(s) = writer.lock().unwrap().as_mut() {
-        let _ = writeln!(s, "{msg}");
+/// Returns whether there is a connection that took the message.
+pub fn send_to_daemon(writer: &Writer, msg: ToDaemon) -> bool {
+    match writer.lock().unwrap().as_mut() {
+        Some(s) => writeln!(s, "{msg}").is_ok(),
+        None => false,
     }
 }

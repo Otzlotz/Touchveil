@@ -9,6 +9,9 @@
 //!   (`cancel`), and show the panel, the mirror, the scratchpad (edges and fingers as
 //!   without an app) or the switcher (`switcher.rs`, [switcher] edge and
 //!   app_fingers).
+//! - The panel lies over the app ([streams] panel = "over"): the app stays shown and
+//!   running, and closing the panel leads back to it. "Leave app" in the panel's header, or
+//!   a widget that opens another full-screen view, leaves the app.
 //! - A program that is left hears `hidden` and should pause; the list says "paused" then.
 //! - A program that asks to be shown (`touchveil.show = ask`) gets a dialog box, once per
 //!   stream: Show, Always show (writes its title into `[streams] always_show`) or Not
@@ -17,6 +20,7 @@
 
 use super::view::num;
 use super::{Overlay, Target};
+use crate::config::{AppPanel, OVERLAY_WIDGETS};
 use crate::layout::Rect;
 use crate::link::send_to_daemon;
 use layer_shika::slint::{Model, ModelRc, VecModel};
@@ -73,6 +77,8 @@ pub(super) struct TouchApps {
     edge: BTreeMap<u32, (Leave, (f32, f32))>,
     /// Touch apps that were shown and heard `hidden` when they were left.
     paused: HashSet<u32>,
+    /// The panel lies over the touch app shown.
+    panel: bool,
     buttons: Rc<VecModel<Value>>,
 }
 
@@ -144,6 +150,7 @@ impl TouchApps {
             opening: false,
             edge: BTreeMap::new(),
             paused: HashSet::new(),
+            panel: false,
             buttons: Rc::new(VecModel::default()),
         }
     }
@@ -153,6 +160,11 @@ impl TouchApps {
         if let Err(e) = ui.set_property("tapp-buttons", m) {
             eprintln!("Property tapp-buttons: {e:?}");
         }
+    }
+
+    /// The panel lies over the touch app shown.
+    pub fn panel_over(&self) -> bool {
+        self.panel
     }
 
     /// The dialog box is shown.
@@ -330,12 +342,12 @@ impl Overlay {
             .map_or_else(Default::default, |s| (s.title.clone(), s.app.clone()));
         let sub = if app.is_empty() || app == title {
             "wants to be shown on the touchscreen. It gets every finger there; the panel \
-             gesture brings you back."
+             gesture works there too."
                 .to_string()
         } else {
             format!(
                 "{app} wants to show this on the touchscreen. It gets every finger there; \
-                 the panel gesture brings you back."
+                 the panel gesture works there too."
             )
         };
         self.set("tapp-title", Value::String(title.into()));
@@ -369,6 +381,79 @@ impl Overlay {
         // The preview's size may have changed: ask for previews of that size.
         if changed {
             self.st_want();
+        }
+    }
+
+    // ---------- The panel over a touch app ----------
+
+    /// The panel gesture shows the panel over the touch app shown, instead of leaving it.
+    /// Not when nothing would lead out of the app then (no header for "Leave app", and
+    /// the switcher's gesture is off).
+    pub(super) fn panel_over_apps(&self) -> bool {
+        self.st_app_shown()
+            && self.cfg.streams.panel == AppPanel::Over
+            && (self.layout.leave.is_some() || self.cfg.switcher_edge().is_some())
+    }
+
+    /// Shows the panel over the touch app.
+    pub(super) fn open_app_panel(&mut self) {
+        if self.tapps.panel {
+            return;
+        }
+        self.release_all();
+        self.tapps.panel = true;
+        self.move_panel(1.0, false);
+        self.graph_seen = u64::MAX; // draw the graphs right away
+        for i in 0..self.states.len() {
+            self.read(i);
+        }
+        self.st_want();
+    }
+
+    /// Closes the panel: over a touch app only the panel, else the overlay.
+    pub(super) fn close_panel(&mut self) {
+        if !self.tapps.panel {
+            send_to_daemon(&self.writer, ToDaemon::Close);
+            return;
+        }
+        // Fingers on or next to the panel are nobody's now; the app keeps its own.
+        for t in self.touches.values_mut() {
+            let app = match t.target {
+                Target::StApp | Target::AppButton(_) => true,
+                Target::Widget(i) => i >= OVERLAY_WIDGETS,
+                _ => false,
+            };
+            if !app {
+                t.target = Target::None;
+            }
+        }
+        for i in 0..self.states.len() {
+            let s = &mut self.states[i];
+            if s.pressed_by.take().is_some() | s.armed.take().is_some() {
+                self.sync(i);
+            }
+        }
+        for name in ["close-pressed", "edit-pressed", "leave-pressed"] {
+            self.set(name, Value::Bool(false));
+        }
+        self.move_panel(0.0, false);
+        self.tapps.panel = false;
+        self.st_want();
+    }
+
+    /// Leaves the touch app for the panel (also when the app was opened directly).
+    pub(super) fn leave_app(&mut self) {
+        self.tapps.opened_for_ask = false;
+        self.mirror_direct = false;
+        self.leave_fullscreen();
+    }
+
+    /// The touch app goes: the panel over it, if any, is the plain panel from now on.
+    pub(super) fn app_panel_gone(&mut self) {
+        if self.tapps.panel {
+            // At once, so that it does not slide out over the next view.
+            self.move_panel(0.0, true);
+            self.tapps.panel = false;
         }
     }
 
@@ -478,7 +563,8 @@ impl Overlay {
     /// A finger came down while a touch app is shown: remember it if it starts a gesture
     /// that leaves it.
     pub(super) fn tapp_edge_down(&mut self, slot: u32, x: f32, y: f32) {
-        if !self.st_app_shown() {
+        // With the panel over the app, only the panel's own ways lead back or out.
+        if !self.st_app_shown() || self.tapps.panel {
             return;
         }
         let n = self.normalized(x, y);
@@ -542,6 +628,10 @@ impl Overlay {
             self.sw_open();
             return true;
         }
+        if gesture == Leave::Panel && self.panel_over_apps() {
+            self.open_app_panel();
+            return true;
+        }
         self.tapps.opened_for_ask = false;
         match gesture {
             // As opened by their gestures without an app: ✕ closes the overlay.
@@ -550,11 +640,7 @@ impl Overlay {
                 self.open_mirror(true, None);
             }
             Leave::Pad => self.open_pad(true),
-            // To the panel (also when the app was opened directly).
-            _ => {
-                self.mirror_direct = false;
-                self.leave_fullscreen();
-            }
+            _ => self.leave_app(),
         }
         true
     }

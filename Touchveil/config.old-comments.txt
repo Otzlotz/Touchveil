@@ -1,0 +1,38 @@
+# glowing strip at the edge as soon as a finger is in the start zone
+# Buttons and toggles: confirm = true only fires on a second tap (within 3 s).
+# toggle on = "...", off = "..." state = "..." prints true/false or uses the exit code
+# hl.device({ name = "touchveil-mirror-dp-1", output = "DP-1" })
+# Scratchpad: one note that always stays, drawn with the fingers. Opened by its own edge
+# ~/.local/share/touchveil/scratchpad.json; "Export" writes a snapshot to `dir` (the note
+# stays), "Clear" empties it (undo brings it back).
+# formats of the export: md (with the picture next to it), svg, pdf, png
+# hint when the note no longer fits well into Markdown
+# warning when the note no longer fits well into Markdown
+# Gallery of the installed apps (their desktop entries, like an app launcher): a widget of
+# type "apps", or the "Apps" tab of the overview. The icons scroll sideways in a few rows;
+# or "alacritty -e"; empty: xdg-terminal-exec, $TERMINAL -e, foot
+# Folders of the gallery, shown as tiles in "All" (a double tap opens one). Hold a finger on
+# an app to put it into a new or an existing folder, or to take it out; on a folder to
+# delete it. The overlay writes the folders back here (the rest of this file stays as it
+# is). Rename a folder here; an app is in one folder at most.
+# ~/.local/share/touchveil/scratchpad.json. "Export" opens a popup: tick the formats and
+# tap "Export" to write a snapshot to `dir` (the note stays), or "Copy as picture" to put
+# the note as PNG on the clipboard. "Clear" empties it (undo brings it back).
+# formats ticked in the export popup at first: md (with the picture
+# next to it), svg, pdf, png; after that the popup remembers the
+# last choice (in scratchpad.export.json next to the note)
+# ✎ left of ✕: lay out the panel with the finger (move, resize,
+# delete widgets, panel size, grid); "Done" writes this file
+# (comments stay, the old one is kept as config.toml.bak).
+# Also in the tray menu: "Edit layout"
+# of an open folder to take it out; the - on a folder removes it (its apps stay). Tap a
+# panel gesture ([gesture] edge and fingers, moved inward) leaves it for the panel. With
+# opens the switcher: a bar with the screen and all touch apps to tap. An app that is left
+# the switcher over a touch app (a bar: the screen, all touch apps)
+# switcher_edge = "bottom" # edge it is pulled in from; default: bottom, or the first
+# free edge if another gesture has the bottom
+# fingers for that (1 to 10); the app loses them once they moved
+# inward, so 2 keeps swipes from that edge for the app
+# only needed with multiple monitors (names: hyprctl monitors)
+# panel gesture ([gesture] edge and fingers, moved inward) leaves it for the panel, and the
+# mirror and scratchpad gestures work over it as well. One finger from the bottom edge

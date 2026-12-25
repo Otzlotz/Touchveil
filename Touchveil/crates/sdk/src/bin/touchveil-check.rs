@@ -623,7 +623,7 @@ fn run(args: &Args, report: &mut Report) {
         if app.hidden_after_shown {
             report.fail(
                 "The picture was closed before every ring was touched",
-                "The panel gesture or closing the view leaves a touch app; start again.",
+                "\"Leave app\" in the panel or closing the view leaves a touch app; start again.",
             );
             return;
         }

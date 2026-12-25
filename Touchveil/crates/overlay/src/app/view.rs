@@ -81,26 +81,26 @@ impl Overlay {
         if self.cfg.apps.rows != old_rows {
             self.apps.set_rows(self.cfg.apps.rows);
         }
-        if let Some(t) = &self.tray {
-            let mirror = self.cfg.mirror.output.is_some();
-            let streams = self.cfg.streams.tray;
-            let touchapps = self.cfg.streams.touchapps_tray && self.cfg.streams.app_mode;
-            let volume = self.cfg.volume.tray;
-            let pad = self.cfg.scratchpad.tray;
-            let shot = self.cfg.scratchpad.screenshot_tray;
-            t.update(|t| {
-                t.screenshot = shot;
-                t.mirror = mirror;
-                t.streams = streams;
-                t.touchapps = touchapps;
-                t.volume = volume;
-                t.pad = pad;
-            });
-        }
+        let mirror = self.cfg.mirror.output.is_some();
+        let streams = self.cfg.streams.tray;
+        let touchapps = self.cfg.streams.touchapps_tray && self.cfg.streams.app_mode;
+        let volume = self.cfg.volume.tray;
+        let pad = self.cfg.scratchpad.tray;
+        let shot = self.cfg.scratchpad.screenshot_tray;
+        self.tray.update(move |t| {
+            t.screenshot = shot;
+            t.mirror = mirror;
+            t.streams = streams;
+            t.touchapps = touchapps;
+            t.volume = volume;
+            t.pad = pad;
+        });
         self.bind_outputs();
         if let Some(b) = &self.binder {
             let o = &self.cfg.overlay;
-            b.set_touchscreen(o.bind_touchscreen.then(|| self.monitor.clone()));
+            // Not to a guess: normal touches would land on the wrong monitor.
+            let bind = o.bind_touchscreen && !self.monitor_guessed;
+            b.set_touchscreen(bind.then(|| self.monitor.clone()));
         }
         self.sync_veil();
         if self.cfg.overlay.edge_hint != HintStyle::Fog {
@@ -207,6 +207,7 @@ impl Overlay {
         if self.tapps.asking() {
             self.tapp_box();
         }
+        self.config_box_draw();
         self.sw_layout();
         let l = &self.layout;
         for (name, v) in [
@@ -248,6 +249,15 @@ impl Overlay {
             ("edit-y", e.y),
             ("edit-w", e.w),
             ("edit-h", e.h),
+        ] {
+            self.set(name, num(v));
+        }
+        let b = l.leave.unwrap_or_default();
+        for (name, v) in [
+            ("leave-x", b.x),
+            ("leave-y", b.y),
+            ("leave-w", b.w),
+            ("leave-h", b.h),
         ] {
             self.set(name, num(v));
         }
@@ -616,6 +626,17 @@ impl Overlay {
         // `dragging` first: Slint reads the animation duration when `progress` changes.
         self.set("dragging", Value::Bool(dragging));
         self.set("progress", Value::Number(p.clamp(0.0, 1.0)));
+    }
+
+    /// Like `follow` and `glide_to`, for the panel itself: over a touch app it moves on its
+    /// own, and the app's picture stays.
+    pub(super) fn move_panel(&self, p: f64, dragging: bool) {
+        if self.tapps.panel_over() {
+            self.set("over-dragging", Value::Bool(dragging));
+            self.set("over-progress", Value::Number(p.clamp(0.0, 1.0)));
+        } else {
+            self.set_progress(p, dragging);
+        }
     }
 
     pub(super) fn push_touches(&self) {

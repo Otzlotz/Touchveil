@@ -4,7 +4,6 @@
 //! group so that on timeout their children (pipelines, `&`) are killed too; a `kill` on
 //! `sh` alone would leave them running.
 
-use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -26,23 +25,28 @@ pub enum Output {
     Failed,
 }
 
-fn sh(cmd: &str) -> Command {
+pub fn sh(cmd: &str) -> Command {
     let mut c = Command::new("sh");
     c.arg("-c").arg(cmd).stdin(Stdio::null());
     c
+}
+
+/// Runs the command in its own session, without the terminal the overlay may have been
+/// started from: programs see that they have none and do not draw into it.
+pub fn detach(c: &mut Command) {
+    // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
 }
 
 /// Starts a command in the background. A small thread waits for it to exit so that no
 /// zombie processes are left behind (also for long-running programs).
 pub fn spawn(cmd: &str) {
     spawn_command(sh(cmd), cmd);
-}
-
-/// Like [`spawn`], but without a shell: arguments are passed unchanged.
-pub fn spawn_args(prog: &str, args: &[&OsStr]) {
-    let mut c = Command::new(prog);
-    c.args(args).stdin(Stdio::null());
-    spawn_command(c, prog);
 }
 
 fn spawn_command(mut c: Command, what: &str) {

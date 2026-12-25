@@ -101,9 +101,12 @@ pub struct MirrorMap {
 /// Name of the daemon's virtual touchscreen that passes normal touches on.
 pub const TOUCHSCREEN_DEVICE_NAME: &str = "Touchveil virtual touchscreen";
 
+/// Start of the mirror devices' names.
+pub const MIRROR_DEVICE_PREFIX: &str = "Touchveil mirror";
+
 /// Name of the mirror device for monitor `output`, e.g. "Touchveil mirror DP-1".
 pub fn mirror_device_name(output: &str) -> String {
-    format!("Touchveil mirror {output}")
+    format!("{MIRROR_DEVICE_PREFIX} {output}")
 }
 
 /// The mirror device's name the way Hyprland writes it, e.g. "touchveil-mirror-dp-1".

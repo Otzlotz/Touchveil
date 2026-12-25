@@ -40,6 +40,9 @@ pub struct Layout {
     pub close: Option<Rect>,
     /// Button that opens the layout editor, left of the close button.
     pub edit: Option<Rect>,
+    /// "Leave app" at the start of the header while the panel lies over a touch app;
+    /// `None` without a header or room for it.
+    pub leave: Option<Rect>,
     /// Area of the widget grid.
     pub area: Rect,
     /// Size of one grid cell (without the gap).
@@ -147,6 +150,17 @@ impl Layout {
             }
         });
 
+        let leave = {
+            let right = edit.or(close).map_or(panel_w - pad, |r| r.x - gap);
+            let w = (right - pad).min(t.font_size * 7.0);
+            (has_header && w >= t.font_size * 4.0).then_some(Rect {
+                x: pad,
+                y: pad,
+                w,
+                h: header_h,
+            })
+        };
+
         let top = pad + if has_header { header_h + gap } else { 0.0 };
         let area = Rect {
             x: pad,
@@ -212,6 +226,7 @@ impl Layout {
             header_h,
             close,
             edit,
+            leave,
             area,
             cell: (cell_w, cell_h),
             gap,
@@ -766,11 +781,14 @@ mod tests {
         let edit = l.edit.unwrap();
         assert!(l.header_h > 0.0);
         assert_eq!(edit.x + edit.w, l.panel.w - c.theme.padding);
+        // "Leave app" is at the other end of the header, without touching the buttons.
+        let leave = l.leave.unwrap();
+        assert!(leave.x == c.theme.padding && leave.x + leave.w < edit.x);
         // Places in the grid match the widgets' rectangles.
         let c = cfg("[[widget]]\ntype=\"button\"\nexec=\"x\"\ncol=1\nrow=1\nw=2\n");
         let l = Layout::compute(&c, 1000.0, 600.0);
         assert_eq!(l.place(1, 1, 2, 1), l.widgets[0]);
-        assert!(l.edit.is_none());
+        assert!(l.edit.is_none() && l.leave.is_none());
     }
 
     #[test]

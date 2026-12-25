@@ -1,5 +1,7 @@
 # Lives at ~/.config/touchveil/config.toml (install.sh creates it).
 # All fields are optional; the values shown are the defaults.
+# After an update of Touchveil, `touchveil-overlay --update-config` adds the explanations of
+# new options to an older file. Your settings, widgets and own comments stay.
 
 # Touch device. If unset, the first touchscreen is used. Only needed if there are several:
 # part of the name or a pattern with * (see `libinput list-devices`).
@@ -40,7 +42,9 @@ gather_ms = 60          # only with [[gestures]] away from the edges (see below)
 # ============================================================
 
 [overlay]
-# monitor = "DP-3"          # only needed with multiple monitors (names: hyprctl monitors)
+# monitor = "DP-3"          # the touchscreen (names: hyprctl monitors). If unset: the only
+                            # monitor, else the one as large as the touchscreen, else the
+                            # built-in one (eDP, LVDS, DSI), else the first, with a note
 title = "Touchveil"
 size = 0.45                 # panel width (left/right) or height (top/bottom), 1.0 = full screen
 close_button = true
@@ -168,8 +172,9 @@ tap = "preview"             # a tap shows the window live first; "switch": focus
 # Touch apps: a program that adds touchveil.mode=app to its stream properties is listed
 # under "Touch apps" instead (a widget of type "touchapps" or the tray menu). Shown
 # fullscreen, it gets every finger on its picture right away (no zoom, no buttons); the
-# panel gesture ([gesture] edge and fingers, moved inward) leaves it for the panel, and the
-# mirror and scratchpad gestures work over it as well. One finger from the bottom edge
+# panel gesture ([gesture] edge and fingers, moved inward) lays the panel over it while it
+# keeps running (✕ leads back to it, "Leave app" leaves it), and the mirror and scratchpad
+# gestures leave it for those views. One finger from the bottom edge
 # opens the switcher ([switcher] below): a bar with the screen and all touch apps to tap. An app that is left
 # is told so and should pause; "Touch apps" opens it again. With
 # touchveil.show=ask it asks to be shown: a box offers Show, Always show and Not now
@@ -193,6 +198,12 @@ ask = true                  # a touch app with touchveil.show=ask gets the box (
 always_show = []            # touch apps (title or name patterns, * and ?) shown without
                             #   asking; "Always show" in the box adds them here
 touchapps_tray = true       # "Open touch apps" in the tray menu
+panel = "over"              # the panel gesture over a touch app: "over" (the app keeps running
+                            #   under the panel) or "leave" (the app is left and told to pause;
+                            #   also when the panel has no header for "Leave app" and the
+                            #   switcher's gesture is off, as nothing else would leave it)
+panel_outside = "close"     # a finger next to the panel over a touch app: "close" (back to the
+                            #   app) or "app" (it goes to the app, the panel stays)
 
 # Widgets over a touch app shown fullscreen, per app, without the app knowing: on a grid
 # of their own over the whole touchscreen, drawn like the panel's tiles, slightly
@@ -371,7 +382,8 @@ rows = 3                    # rows of icons (2 to 5); pinching the icons or + / 
 ask_workspace = true        # ask on which workspace to start (Hyprland); false: start at once
 close_after_launch = true   # close the overlay once the app is started
 terminal = ""               # runs Terminal=true apps, the command is appended, e.g. "kitty"
-                            #   or "alacritty -e"; empty: xdg-terminal-exec, $TERMINAL -e, foot
+                            #   or "alacritty -e"; empty: xdg-terminal-exec, $TERMINAL -e, one that
+                            #   is installed. Also for "Edit config" in the tray
 prefix = ""                 # put in front of every command, e.g. "uwsm app --"
 favorites = []              # desktop file ids shown first and under ★, e.g. ["firefox"]
 hide = []                   # desktop file ids to leave out

@@ -14,14 +14,19 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// `$XDG_DATA_HOME/touchveil/scratchpad.json` (default `~/.local/share/...`).
-pub fn default_path() -> PathBuf {
+/// `$XDG_DATA_HOME/touchveil` (default `~/.local/share/touchveil`).
+pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| home().map(|h| h.join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("touchveil").join("scratchpad.json")
+    base.join("touchveil")
+}
+
+/// The note in [`data_dir`].
+pub fn default_path() -> PathBuf {
+    data_dir().join("scratchpad.json")
 }
 
 /// Path of the note: `TOUCHVEIL_SCRATCHPAD` (for tests) or the default.

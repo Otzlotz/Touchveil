@@ -52,7 +52,8 @@ closed, the touchscreen works as usual.
 - **Touch apps:** your own programs, games and mods that show a picture on the
   touchscreen (a stream with `touchveil.mode=app`) get a list of their own and, shown
   fullscreen, every finger right away, multitouch included. One that asks to be shown
-  gets a box: *Show*, *Always show* or *Not now*. The panel gesture takes you back, and a finger
+  gets a box: *Show*, *Always show* or *Not now*. The panel gesture lays the panel over the
+  app while it keeps running (*Leave app* in the panel leaves it), and a finger
   up from the bottom edge opens a bar with the screen and all touch apps to switch. With
   Touchveil closed, two fingers from there open the same bar (`[switcher]`). An
   app you leave is told to pause, and *Touch apps* opens it again.
@@ -90,9 +91,10 @@ You need Hyprland, Rust 1.92 or newer and a few libraries:
 ```sh
 # Arch
 sudo pacman -S --needed rust libxkbcommon fontconfig wayland mesa pipewire clang
-# Debian/Ubuntu
-sudo apt install cargo libxkbcommon-dev libfontconfig-dev libwayland-dev libegl-dev pkg-config \
+# Debian/Ubuntu (their cargo is often too old, so Rust comes from rustup)
+sudo apt install rustup build-essential libxkbcommon-dev libfontconfig-dev libwayland-dev libegl-dev pkg-config \
     libpipewire-0.3-dev libclang-dev
+rustup default stable
 # Fedora
 sudo dnf install cargo libxkbcommon-devel fontconfig-devel wayland-devel mesa-libEGL-devel \
     pipewire-devel clang-devel
@@ -114,6 +116,12 @@ overlay with Hyprland (0.57 and later), add to `~/.config/hypr/hyprland.lua`:
 hl.on("hyprland.start", function()
     hl.exec_cmd("~/.local/bin/touchveil-overlay")
 end)
+```
+
+Older versions read `~/.config/hypr/hyprland.conf` instead:
+
+```ini
+exec-once = ~/.local/bin/touchveil-overlay
 ```
 
 **Update:** `git pull && ./install.sh` (your config is kept).
@@ -140,11 +148,16 @@ contains the ready-made widgets. Changes apply the next time you open the overla
 gestures within two seconds); if the file has a mistake, the old settings stay and the
 overlay shows the error.
 
+After an update, your config may not explain the newest options yet. A box offers once, after
+the start, to add the missing explanations; later `touchveil-overlay --update-config` does
+the same. Your settings, widgets and own comments stay, and the old file is kept as
+`config.toml.old`.
+
 The settings you are most likely to need:
 
 ```toml
 [overlay]
-monitor = "DP-3"      # the touchscreen, if you have more than one monitor (hyprctl monitors)
+monitor = "DP-3"      # the touchscreen, if Touchveil picks the wrong monitor (hyprctl monitors)
 
 [gesture]
 edge = "right"        # or left, top, bottom, or a corner
@@ -208,9 +221,22 @@ repeat = 0.05         # again every 5 % of the screen while dragging
 
 ## Troubleshooting
 
+- **No tray icon:** your bar needs a tray (Waybar: the module `"tray"`); Hyprland alone has
+  none. `busctl --user status org.kde.StatusNotifierWatcher` fails if no bar offers one.
+  Touchveil works without it, through its gestures.
+- **"Touchveil could not start":** the desktop has to support layer-shell, as Hyprland and
+  Sway do; GNOME does not.
+- **"No permission" for the touchscreen:** run `./install.sh` again. It relies on logind
+  handing out devices (`uaccess`); without systemd-logind or elogind, give your user access
+  to `/dev/uinput` and the touchscreen's `/dev/input/event*` yourself.
 - **Tray says "Service not reachable":** `systemctl --user enable --now touchveil-daemon`
+- **"Edit config" opens the wrong editor:** it takes the default app for text files, e.g.
+  `xdg-mime default micro.desktop text/plain application/toml`. An editor like micro runs in
+  `[apps] terminal`. Without an editor, the file manager shows the folder.
 - **No read access to /dev/input:** run `./install.sh` again.
 - **Wrong touch device:** set `device = "..."` at the top of the config (`libinput list-devices`).
+- **The overlay is on the wrong monitor:** set `monitor = "..."` under `[overlay]`
+  (`hyprctl monitors`) and restart the overlay.
 - **Touches are rotated:** set `rotate = 90` (or `180`, `270`) at the top of the config.
 
 - **An app is missing in the gallery:** its desktop entry has `NoDisplay=true`, is

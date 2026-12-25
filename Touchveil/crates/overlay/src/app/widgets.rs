@@ -4,10 +4,8 @@ use super::workspaces::Tab;
 use super::{Msg, Overlay};
 use crate::config::{Kind, Purpose, CONFIRM_WINDOW};
 use crate::exec;
-use crate::link::send_to_daemon;
 use crate::ticker::TICK;
 use std::time::{Duration, Instant};
-use touchveil_common::ToDaemon;
 
 /// Smallest number of decimals that represents `step` exactly (0.25 -> 2, 0.5 -> 1).
 fn decimals(step: f64) -> usize {
@@ -160,7 +158,12 @@ impl Overlay {
                 return;
             }
         }
-        match self.widget(i).kind.clone() {
+        let kind = self.widget(i).kind.clone();
+        // Another full-screen view takes the place of the touch app under the panel.
+        if self.tapps.panel_over() && kind.opens_view() {
+            self.leave_app();
+        }
+        match kind {
             // Over a touch app: press the app's button.
             Kind::Button { send: Some(id), .. } => self.sov_send_press(id),
             Kind::Button { exec, close, .. } => {
@@ -168,7 +171,7 @@ impl Overlay {
                 // Widgets over a touch app never close the overlay.
                 let panel = i < crate::config::OVERLAY_WIDGETS;
                 if panel && close.unwrap_or(self.cfg.overlay.close_after_action) {
-                    send_to_daemon(&self.writer, ToDaemon::Close);
+                    self.close_panel();
                 }
             }
             Kind::Toggle { on, off, state } => {

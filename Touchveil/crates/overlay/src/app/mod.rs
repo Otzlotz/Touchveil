@@ -4,6 +4,7 @@
 //! commands). The fields are private; the submodules can still see them.
 
 mod apps;
+mod config_box;
 mod editor;
 mod editor_sheet;
 mod gestures;
@@ -18,6 +19,7 @@ mod streams;
 mod switcher;
 mod touch;
 mod touch_apps;
+mod tray;
 mod view;
 mod volume;
 mod warnings;
@@ -28,10 +30,10 @@ use crate::config::{self, Color, Config, Kind, CONFIRM_WINDOW};
 use crate::exec;
 use crate::fog::Fog;
 use crate::layout::Layout;
-use crate::link::{send_to_daemon, Writer};
+use crate::link::Writer;
 use crate::mirror::Mirror;
+use crate::outputs::Choice;
 use crate::ticker::{FrameClock, Ticker};
-use crate::tray;
 use crate::viewport::Viewport;
 use layer_shika::calloop::channel::Sender;
 use layer_shika::slint::{Image, ModelRc, VecModel};
@@ -40,10 +42,13 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::Instant;
-use touchveil_common::{MirrorMap, ToDaemon, ToOverlay};
+use touchveil_common::{MirrorMap, ToOverlay};
+pub use tray::View;
 
 /// Id of the config error among the warnings.
 const CONFIG_WARNING: &str = "config";
+/// Id of the note that the monitor is only a guess.
+const MONITOR_WARNING: &str = "monitor";
 
 /// Messages to the event loop.
 #[derive(Debug)]
@@ -57,14 +62,14 @@ pub enum Msg {
     GestureHintOff(u64),
     /// Look whether the config file changed (while closed; open, it is read on opening).
     ConfigCheck,
-    /// Open the overlay from the tray.
-    TrayOpen,
-    /// Open the mirror from the tray.
-    TrayOpenMirror,
-    /// Open the scratchpad from the tray.
-    TrayOpenPad,
-    /// Open the layout editor from the tray.
-    TrayEdit,
+    /// Open a view from the tray.
+    Tray(View),
+    /// The daemon had time to answer the tray's request with this number.
+    TrayUnanswered(u64),
+    /// "Edit config" in the tray menu.
+    OpenConfig,
+    /// The config file was opened, or not.
+    ConfigOpened(Result<(), String>),
     /// What ▶ Test in the editor's properties printed (its number, the text to show).
     EditTested(u64, String),
     /// Draw the scratchpad's canvas (queued behind the touches, see `pad_render`).
@@ -137,12 +142,6 @@ pub enum Msg {
     /// A stream cannot be shown (format, buffers, PipeWire error).
     #[cfg_attr(not(feature = "streams"), allow(dead_code))]
     StreamError(u32, String),
-    /// Open the list of streams from the tray.
-    TrayOpenStreams,
-    /// Open the list of touch apps from the tray.
-    TrayOpenTouchApps,
-    /// "Volume" in the tray menu.
-    TrayOpenVolume,
     /// The audio nodes and their volumes, or why there are none.
     Volume(Result<Vec<crate::volume::Channel>, String>),
     /// A first finger on a stream that takes touches waited long enough (`seq`).
@@ -222,12 +221,16 @@ enum Target {
     PadPick,
     /// A warning card (pushed away to an edge) or a badge (brings warnings back).
     Warn(crate::warnings::Hit),
+    /// "Leave app" in the header of the panel over a touch app.
+    LeaveApp,
     /// The ✎ button in the header: opens the layout editor.
     Edit,
     /// Something of the layout editor.
     Editor(editor::EditHit),
     /// The box that asks whether to show a touch app.
     TappAsk(touch_apps::TappHit),
+    /// The box that offers to update the config's explanations.
+    ConfigBox(config_box::Hit),
     /// The switcher over a touch app: a tap picks a card, moving sideways scrolls.
     Switcher {
         start: (f32, f32),
@@ -286,7 +289,7 @@ pub struct Overlay {
     /// Last touch while the overlay was open (for `auto_close_s`).
     last_touch: Instant,
     ticker: Ticker,
-    tray: Option<tray::Handle>,
+    tray: crate::tray::Handle,
     /// Capture thread of the mirror; only works while `mirror_on`.
     mirror: Mirror,
     /// The mirror view is shown instead of the panel.
@@ -322,6 +325,8 @@ pub struct Overlay {
     binder: Option<crate::hypr::Binder>,
     /// Monitor of the overlay (the touchscreen).
     monitor: String,
+    /// Nothing told whether `monitor` is the touchscreen.
+    monitor_guessed: bool,
     /// Fog wall of the edge hint (`edge_hint = "fog"`).
     fog: Fog,
     /// Frames of the fog wall, only while it moves.
@@ -354,6 +359,8 @@ pub struct Overlay {
     /// List of streams and the stream shown fullscreen.
     st: streams::StView,
     tapps: touch_apps::TouchApps,
+    /// Offers once to update the config's explanations.
+    config_box: config_box::ConfigBox,
     /// The bar to leave a touch app or go to another one.
     sw: switcher::Switcher,
     /// Widgets and buttons over the touch app shown.
@@ -370,8 +377,8 @@ pub struct Overlay {
     apps: apps::AppsView,
     /// The layout editor, while it is open.
     edit: Option<editor::EditView>,
-    /// Open the layout editor once the overlay is open (tray).
-    edit_on_open: bool,
+    /// What the tray asked the daemon to open.
+    asked: tray::Asked,
     /// Held keys and their repeat while the overlay has the keyboard.
     keys: keys::Keys,
 }
@@ -389,7 +396,8 @@ impl Overlay {
         tx: Sender<Msg>,
         watched: config::Watched,
         first: Result<Config, String>,
-        monitor: String,
+        monitor: Choice,
+        tray: crate::tray::Handle,
     ) -> Self {
         let model = Rc::new(VecModel::<Value>::default());
         if let Err(e) = ui.set_property("widgets", Value::Model(ModelRc::from(model.clone()))) {
@@ -400,7 +408,7 @@ impl Overlay {
             writer,
             ticker: Ticker::new(tx.clone()),
             keys: keys::Keys::new(tx.clone()),
-            tray: tray::Tray::spawn(tx.clone(), watched.path.clone()),
+            tray,
             mirror: Mirror::spawn(tx.clone()),
             mirror_on: false,
             mirror_direct: false,
@@ -417,7 +425,8 @@ impl Overlay {
             sent_gestures: None,
             gesture_hint_serial: 0,
             binder: crate::hypr::Binder::spawn(),
-            monitor,
+            monitor: monitor.name,
+            monitor_guessed: monitor.guessed,
             fog: Fog::default(),
             fog_clock: FrameClock::new(tx.clone(), || Msg::FogFrame),
             graphs: crate::graphs::Graphs::none(),
@@ -434,6 +443,7 @@ impl Overlay {
             streams: crate::streams::Streams::spawn(tx.clone()),
             st: streams::StView::new(),
             tapps: touch_apps::TouchApps::new(),
+            config_box: config_box::ConfigBox::new(watched.path.as_deref()),
             sw: switcher::Switcher::new(),
             sov: stream_overlay::SovView::new(),
             volume: crate::volume::Volume::spawn(tx.clone()),
@@ -442,7 +452,7 @@ impl Overlay {
             shell: None,
             apps: apps::AppsView::new(),
             edit: None,
-            edit_on_open: false,
+            asked: tray::Asked::default(),
             tx,
             watched,
             cfg: Config::default(),
@@ -461,6 +471,7 @@ impl Overlay {
         overlay.ws.install(&overlay.ui);
         overlay.st.install(&overlay.ui);
         overlay.tapps.install(&overlay.ui);
+        overlay.config_box.install(&overlay.ui);
         overlay.sw.install(&overlay.ui);
         overlay.sov.install(&overlay.ui);
         overlay.vol.install(&overlay.ui);
@@ -477,6 +488,14 @@ impl Overlay {
             eprintln!("Config: {e}");
             overlay.warn(CONFIG_WARNING, &format!("Config error:\n{e}"));
         }
+        if overlay.monitor_guessed {
+            let text = format!(
+                "Several monitors, and none is set as the touchscreen: using {}.\n\
+                 If that is wrong, set monitor under [overlay] in config.toml and restart Touchveil.",
+                overlay.monitor
+            );
+            overlay.warn(MONITOR_WARNING, &text);
+        }
         overlay
     }
 
@@ -485,7 +504,7 @@ impl Overlay {
     pub(super) fn close(&mut self) {
         // Closing throws unsaved layout changes away.
         self.edit_end(false);
-        self.edit_on_open = false;
+        self.asked.clear();
         if self.open
             && !self.mirror_on
             && !self.ws.on
@@ -506,12 +525,10 @@ impl Overlay {
         self.close_overview();
         self.close_streams();
         self.close_mirror();
-        self.st.open_on_open = false;
-        self.st.apps_on_open = false;
         self.tapp_closed();
+        self.config_box_closed();
         self.st_want();
         self.close_volume();
-        self.vol.open_on_open = false;
         self.vol_want();
         self.close_pad();
         self.ticker.stop();
@@ -522,9 +539,7 @@ impl Overlay {
     }
 
     pub(super) fn set_tray_connected(&self, connected: bool) {
-        if let Some(t) = &self.tray {
-            t.update(|t| t.connected = connected);
-        }
+        self.tray.update(move |t| t.connected = connected);
     }
 
     /// The daemon opened the overlay (gesture or tray).
@@ -553,21 +568,9 @@ impl Overlay {
         if needs_tick {
             self.ticker.start();
         }
-        if std::mem::take(&mut self.edit_on_open) {
-            self.edit_start();
-        }
-        if std::mem::take(&mut self.st.open_on_open) {
-            self.st.apps = false;
-            self.open_streams(true, true);
-        }
-        if std::mem::take(&mut self.vol.open_on_open) {
-            self.open_volume(true);
-        }
-        if std::mem::take(&mut self.st.apps_on_open) {
-            self.st.apps = true;
-            self.open_streams(true, false);
-        }
+        self.tray_opened();
         self.tapp_opened();
+        self.config_box_opened();
         self.st_want();
         self.vol_want();
         // A new config (colors, size) applies to the scratchpad too.
@@ -667,50 +670,19 @@ impl Overlay {
                 self.sent_map = None; // a new daemon connection starts without a map
                 self.sent_gestures = None; // nor gestures
                 self.send_gestures();
+                self.config_box_ask();
             }
             Msg::Offline => {
                 self.set_tray_connected(false);
+                self.tray_offline();
                 self.set_hint(None);
                 self.close();
             }
-            Msg::TrayOpen if !self.open => send_to_daemon(&self.writer, ToDaemon::Open),
-            Msg::TrayOpen => {}
-            Msg::TrayOpenMirror if !self.open => send_to_daemon(&self.writer, ToDaemon::OpenMirror),
-            Msg::TrayOpenMirror => {}
-            Msg::TrayOpenStreams if !self.open => {
-                self.st.open_on_open = true;
-                send_to_daemon(&self.writer, ToDaemon::Open);
-            }
-            Msg::TrayOpenStreams => {}
-            Msg::TrayOpenTouchApps if !self.open => {
-                self.st.apps_on_open = true;
-                send_to_daemon(&self.writer, ToDaemon::Open);
-            }
-            Msg::TrayOpenTouchApps => {}
-            Msg::TrayOpenVolume if !self.open => {
-                self.vol.open_on_open = true;
-                send_to_daemon(&self.writer, ToDaemon::Open);
-            }
-            Msg::TrayOpenVolume if !self.editing() => self.open_volume(false),
-            Msg::TrayOpenVolume => {}
+            Msg::Tray(view) => self.tray_open(view),
+            Msg::TrayUnanswered(serial) => self.tray_unanswered(serial),
+            Msg::OpenConfig => self.open_config(),
+            Msg::ConfigOpened(res) => self.config_opened(res),
             Msg::Volume(l) => self.vol_listing(l),
-            Msg::TrayOpenPad if !self.open => send_to_daemon(&self.writer, ToDaemon::OpenPad),
-            Msg::TrayOpenPad => {}
-            Msg::TrayEdit if !self.open => {
-                self.edit_on_open = true;
-                send_to_daemon(&self.writer, ToDaemon::Open);
-            }
-            Msg::TrayEdit
-                if !self.mirror_on
-                    && !self.ws.on
-                    && !self.st.on
-                    && !self.pad.on
-                    && !self.vol.on
-                    && !self.sw.alone() =>
-            {
-                self.edit_start()
-            }
-            Msg::TrayEdit => {}
             Msg::PadExported(res) => self.pad_exported(res),
             Msg::PadCopied(res) => self.pad_copied(res),
             Msg::PadKey(key, ctrl) => self.key_down(&key, ctrl),
@@ -786,7 +758,7 @@ impl Overlay {
                     && now.duration_since(self.last_touch).as_secs() >= idle
                 {
                     self.last_touch = now; // do not send again until the daemon closes
-                    send_to_daemon(&self.writer, ToDaemon::Close);
+                    self.close_panel();
                 }
             }
             Msg::Tick => {}
@@ -811,7 +783,10 @@ impl Overlay {
             Msg::MonitorGone => {
                 eprintln!("Monitor {} is gone, starting over.", self.monitor);
                 self.pad.save_now();
-                crate::restart(&self.monitor);
+                crate::restart(&Choice {
+                    name: self.monitor.clone(),
+                    guessed: self.monitor_guessed,
+                });
             }
         }
     }

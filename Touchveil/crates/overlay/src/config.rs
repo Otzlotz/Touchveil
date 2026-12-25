@@ -414,6 +414,26 @@ pub struct Widget {
 /// Smallest and largest `font_size` of a widget.
 pub const WIDGET_FONT: (f32, f32) = (8.0, 96.0);
 
+impl Kind {
+    /// A tap on it opens another view instead of the panel.
+    pub fn opens_view(&self) -> bool {
+        matches!(
+            self,
+            Kind::Mirror { .. }
+                | Kind::Workspaces {}
+                | Kind::Windows {}
+                | Kind::Scratchpad {}
+                | Kind::Apps {}
+                | Kind::Streams {}
+                | Kind::Touchapps {}
+                | Kind::Stream { .. }
+                | Kind::Volume {
+                    mode: VolumeMode::Panel
+                }
+        )
+    }
+}
+
 impl Widget {
     /// Toggles and everything drawn like a button take `icon`, `icon_color` and
     /// `font_size`.
@@ -840,7 +860,8 @@ pub struct Apps {
     /// Close the overlay once an app is started.
     pub close_after_launch: bool,
     /// Runs `Terminal=true` apps; the app's command is appended. Empty: `xdg-terminal-exec`
-    /// if installed, else `$TERMINAL -e`, else `foot`.
+    /// if installed, else `$TERMINAL -e`, else a terminal that is installed. Also for
+    /// "Edit config" in the tray.
     pub terminal: String,
     /// Put in front of every command, e.g. `uwsm app --`.
     pub prefix: String,
@@ -1259,8 +1280,34 @@ pub struct Streams {
     pub always_show: Vec<String>,
     /// "Open touch apps" in the tray menu.
     pub touchapps_tray: bool,
+    /// What the panel gesture does over a touch app.
+    pub panel: AppPanel,
+    /// What a finger next to the panel does while it lies over a touch app.
+    pub panel_outside: AppOutside,
     /// Widgets over touch apps, per app (`[[streams.overlay]]`).
     pub overlay: Vec<StreamOverlay>,
+}
+
+/// What the panel gesture does over a touch app.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AppPanel {
+    /// The panel lies over the app, which stays shown and running.
+    #[default]
+    Over,
+    /// The app is left for the panel (and told that it is hidden).
+    Leave,
+}
+
+/// What a finger next to the panel does while the panel lies over a touch app.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AppOutside {
+    /// A tap closes the panel.
+    #[default]
+    Close,
+    /// It goes to the app, and the panel stays.
+    App,
 }
 
 /// `[[streams.overlay]]`: widgets that lie over a touch app shown fullscreen, on a grid of
@@ -1312,6 +1359,8 @@ impl Default for Streams {
             ask: true,
             always_show: Vec::new(),
             touchapps_tray: true,
+            panel: AppPanel::default(),
+            panel_outside: AppOutside::default(),
             overlay: Vec::new(),
         }
     }

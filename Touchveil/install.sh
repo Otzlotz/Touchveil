@@ -38,7 +38,21 @@ fi
 case $BIN in
     *[[:space:]]*) echo "PREFIX must not contain spaces: $BIN" >&2; exit 1 ;;
 esac
-command -v cargo >/dev/null || { echo "cargo is missing: install Rust (e.g. pacman -S rust)" >&2; exit 1; }
+# Several distributions ship a Rust that is too old, and cargo's own error does not say so.
+NEEDED=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+rust_help() {
+    echo "Touchveil needs Rust $NEEDED or newer. Arch: pacman -S rust, Fedora: dnf install cargo" >&2
+    echo "Debian/Ubuntu: apt install rustup, then: rustup default stable (or see https://rustup.rs)" >&2
+    exit 1
+}
+command -v cargo >/dev/null || { echo "cargo is missing." >&2; rust_help; }
+RUST=$(cargo --version | cut -d' ' -f2)
+[ -n "$RUST" ] || { echo "cargo does not work." >&2; rust_help; }
+if [ "$(printf '%s\n' "$NEEDED" "$RUST" | sort -V | head -n1)" != "$NEEDED" ]; then
+    echo "Rust $RUST ($(command -v cargo)) is too old." >&2
+    echo "With rustup, update it: rustup update stable" >&2
+    rust_help
+fi
 for lib in xkbcommon fontconfig wayland-client egl; do
     pkg-config --exists "$lib" 2>/dev/null || {
         echo "Library $lib is missing. Arch: pacman -S libxkbcommon fontconfig wayland mesa" >&2
@@ -69,6 +83,7 @@ install -Dm755 target/release/touchveil-overlay "$BIN/touchveil-overlay"
 
 if [ -e "$CONFIG" ]; then
     say "Config exists, left unchanged: $CONFIG"
+    echo "To add the explanations of new options:  $BIN/touchveil-overlay --update-config"
 else
     say "Creating example config: $CONFIG"
     install -Dm644 config.example.toml "$CONFIG"
@@ -100,5 +115,11 @@ fi
 
 say "Done."
 echo "Start Touchveil from the application menu or:  $BIN/touchveil-overlay &"
-echo "To start it automatically with Hyprland (optional), in ~/.config/hypr/hyprland.lua:"
-echo "    hl.on(\"hyprland.start\", function() hl.exec_cmd(\"$BIN/touchveil-overlay\") end)"
+HYPR=${XDG_CONFIG_HOME:-$HOME/.config}/hypr
+if [ -e "$HYPR/hyprland.conf" ] && [ ! -e "$HYPR/hyprland.lua" ]; then
+    echo "To start it automatically with Hyprland (optional), in $HYPR/hyprland.conf:"
+    echo "    exec-once = $BIN/touchveil-overlay"
+else
+    echo "To start it automatically with Hyprland (optional), in $HYPR/hyprland.lua:"
+    echo "    hl.on(\"hyprland.start\", function() hl.exec_cmd(\"$BIN/touchveil-overlay\") end)"
+fi

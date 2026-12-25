@@ -90,6 +90,7 @@ impl Overlay {
         }
         self.stop_motion();
         self.sw_close();
+        self.app_panel_gone();
         self.mirror_on = false;
         self.mirror.stop();
         if self.ws.live.take().is_some() {

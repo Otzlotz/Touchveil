@@ -48,10 +48,6 @@ pub(super) struct StView {
     last: Option<(String, String)>,
     /// Show `last` as soon as the list arrives.
     resume: bool,
-    /// Open the list once the daemon has opened the overlay (tray).
-    pub open_on_open: bool,
-    /// Open the list of touch apps once the daemon has opened the overlay (tray).
-    pub apps_on_open: bool,
     model: Rc<VecModel<Value>>,
     /// Touches passed back to the program of the fullscreen stream.
     pub input: super::stream_input::StInput,
@@ -74,8 +70,6 @@ impl StView {
             paused: false,
             last: None,
             resume: false,
-            open_on_open: false,
-            apps_on_open: false,
             model: Rc::new(VecModel::default()),
             input: Default::default(),
         }
@@ -156,9 +150,10 @@ impl Overlay {
         self.st_want();
     }
 
-    /// The panel is shown (not the mirror, the workspaces or the streams).
-    fn panel_shown(&self) -> bool {
-        self.open && !self.panel_covered()
+    /// The panel is shown (not the mirror, the workspaces or the streams), maybe over a
+    /// touch app.
+    pub(super) fn panel_shown(&self) -> bool {
+        self.open && (!self.panel_covered() || self.tapps.panel_over())
     }
 
     /// Indices of the `stream` widgets.
@@ -369,7 +364,10 @@ impl Overlay {
         // The fullscreen stream is gone: back to the list, or closed if a touch app was
         // opened by itself.
         if let Some(id) = self.st.live {
-            if !ids.contains(&id) && self.mirror_on {
+            if !ids.contains(&id) && self.tapps.panel_over() {
+                // The panel over it stays, with what is being done there.
+                self.leave_app();
+            } else if !ids.contains(&id) && self.mirror_on {
                 if self.st.apps && self.mirror_direct {
                     send_to_daemon(&self.writer, ToDaemon::Close);
                 } else {

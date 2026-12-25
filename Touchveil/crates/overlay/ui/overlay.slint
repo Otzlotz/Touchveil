@@ -821,6 +821,12 @@ export component Overlay inherits Window {
     in property <length> edit-w;
     in property <length> edit-h;
     in property <bool> edit-pressed: false;
+    // "Leave app" at the start of the header, while the panel lies over a touch app.
+    in property <length> leave-x;
+    in property <length> leave-y;
+    in property <length> leave-w;
+    in property <length> leave-h;
+    in property <bool> leave-pressed: false;
     // The layout editor (app/editor.rs): toolbar instead of the heading, empty cells,
     // where a dragged widget lands, the grid popup, the panel size handle.
     in property <bool> edit-on: false;
@@ -1056,6 +1062,17 @@ export component Overlay inherits Window {
     in property <length> apps-ask-h;
     in property <length> apps-ask-title-h;
     // A touch app asks to be shown (app/touch_apps.rs): a card with its preview.
+    // Box that offers to update the config's explanations.
+    in property <bool> cfgbox-on: false;
+    in property <string> cfgbox-title;
+    in property <string> cfgbox-text;
+    in property <length> cfgbox-x;
+    in property <length> cfgbox-y;
+    in property <length> cfgbox-w;
+    in property <length> cfgbox-h;
+    in property <length> cfgbox-pad;
+    in property <length> cfgbox-text-h;
+    in property <[AppPick]> cfgbox-buttons;
     in property <bool> tapp-ask: false;
     in property <string> tapp-title;
     in property <string> tapp-sub;
@@ -1185,8 +1202,18 @@ export component Overlay inherits Window {
         duration: root.dragging ? 0ms : root.anim;
         easing: ease-out-quart;
     }
+    // The panel over a touch app moves on its own (app/touch_apps.rs), as the app's picture
+    // follows `shown`.
+    in property <float> over-progress: 0;
+    in property <bool> over-dragging: false;
+    property <float> over-shown: root.over-progress;
+    animate over-shown {
+        duration: root.over-dragging ? 0ms : root.anim;
+        easing: ease-out-quart;
+    }
+    property <float> panel-shown: root.mirror-on ? min(root.over-shown, root.shown) : root.shown;
     // Content appears in the second half so that the panel arrives first
-    property <float> content: clamp((root.shown - 0.35) / 0.65, 0, 1);
+    property <float> content: clamp((root.panel-shown - 0.35) / 0.65, 0, 1);
 
     Rectangle {
         background: root.dim-color.with-alpha(root.dim * root.shown);
@@ -1201,14 +1228,159 @@ export component Overlay inherits Window {
         image-rendering: smooth;
     }
 
+    // Mirror view: the other monitor's picture, as large as fits and centered, or the
+    // zoomed part of it.
+    if root.mirror-on : Rectangle {
+        background: black;
+        opacity: root.shown;
+
+        if root.mirror-has-frame : Rectangle {
+            x: root.mirror-view-x;
+            y: root.mirror-view-y;
+            width: root.mirror-view-w;
+            height: root.mirror-view-h;
+            clip: true;
+            Image {
+                x: root.mirror-img-x;
+                y: root.mirror-img-y;
+                width: root.mirror-img-w;
+                height: root.mirror-img-h;
+                source: root.mirror-image;
+                source-clip-x: root.mirror-clip-x;
+                source-clip-y: root.mirror-clip-y;
+                source-clip-width: root.mirror-clip-w;
+                source-clip-height: root.mirror-clip-h;
+                image-fit: fill;
+            }
+        }
+
+        // Widgets over a touch app (app/stream_overlay.rs): the app's own buttons, then
+        // those of [[streams.overlay]] on top.
+        for item in root.sov-widgets : WidgetTile {
+            w: item;
+            opacity: root.sov-opacity;
+            accent-color: root.accent-color;
+            anim: root.anim;
+            line-color: root.border-color;
+            border-w: root.border-w;
+            edit-knob: root.edit-knob;
+            font-size: root.font-size;
+            muted-color: root.muted-color;
+            pressed-color: root.pressed-color;
+            radius: root.radius;
+            raised: root.raised;
+            shadow-color: root.shadow-color;
+            text-color: root.text-color;
+            widget-color: root.widget-color;
+        }
+
+        if !root.mirror-has-frame : Text {
+            x: root.pad;
+            width: parent.width - 2 * root.pad;
+            text: root.mirror-status;
+            font-size: root.font-size;
+            color: root.muted-color;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.mclose-shown : Rectangle {
+            x: root.mclose-x;
+            y: root.mclose-y;
+            width: root.mclose-w;
+            height: root.mclose-h;
+            border-radius: root.radius;
+            background: (root.mclose-pressed ? root.pressed-color : root.widget-color).with-alpha(0.8);
+            border-width: root.border-w;
+            border-color: root.border-color;
+            Text {
+                text: "✕";
+                font-size: root.font-size * 1.2;
+                color: root.text-color;
+            }
+        }
+
+        if root.mswitch-shown : Rectangle {
+            x: root.mswitch-x;
+            y: root.mswitch-y;
+            width: root.mswitch-w;
+            height: root.mswitch-h;
+            border-radius: root.radius;
+            background: (root.mswitch-pressed ? root.pressed-color : root.widget-color).with-alpha(0.8);
+            border-width: root.border-w;
+            border-color: root.border-color;
+            Text {
+                text: root.mswitch-text;
+                font-size: root.font-size;
+                color: root.text-color;
+                overflow: elide;
+            }
+        }
+
+        if root.mleft-shown : Rectangle {
+            x: root.mleft-x;
+            y: root.mleft-y;
+            width: root.mleft-w;
+            height: root.mleft-h;
+            border-radius: root.radius;
+            background: (root.mleft-pressed ? root.pressed-color : root.widget-color).with-alpha(0.8);
+            border-width: root.border-w;
+            border-color: root.border-color;
+            Text {
+                text: root.mleft-text;
+                font-size: root.font-size * 1.2;
+                color: root.text-color;
+            }
+        }
+
+        for m in root.mmenu : Rectangle {
+            x: m.x;
+            y: m.y;
+            width: m.w;
+            height: m.h;
+            border-radius: root.radius;
+            background: m.pressed ? root.pressed-color : root.widget-color;
+            border-width: root.border-w;
+            border-color: root.border-color;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: rgba(0, 0, 0, 0.5);
+            Text {
+                text: m.label;
+                font-size: root.font-size;
+                color: root.text-color;
+                overflow: elide;
+            }
+        }
+
+        if root.mirror-note != "" : Rectangle {
+            y: parent.height - self.height - root.pad;
+            x: (parent.width - self.width) / 2;
+            width: note-text.preferred-width + 32px;
+            height: note-text.preferred-height + 16px;
+            border-radius: self.height / 2;
+            background: root.widget-color.with-alpha(0.8);
+            note-text := Text {
+                text: root.mirror-note;
+                font-size: root.font-size * 0.8;
+                color: root.muted-color;
+            }
+        }
+    }
+
+    // The panel, on its own or over a touch app (then the app's picture is dimmed).
+    if root.mirror-on && root.panel-shown > 0.001 : Rectangle {
+        background: root.dim-color.with-alpha(root.dim * root.panel-shown);
+    }
+
     Rectangle {
-        visible: root.shown > 0.001 && !root.mirror-on && !root.ws-on && !root.pad-on && !root.st-on && !root.vol-on && !root.sw-alone;
-        x: root.panel-x + root.slide-x * (1 - root.shown);
-        y: root.panel-y + root.slide-y * (1 - root.shown);
+        visible: root.panel-shown > 0.001 && !root.ws-on && !root.pad-on && !root.st-on && !root.vol-on && !root.sw-alone;
+        x: root.panel-x + root.slide-x * (1 - root.panel-shown);
+        y: root.panel-y + root.slide-y * (1 - root.panel-shown);
         width: root.panel-w;
         height: root.panel-h;
         background: root.panel-color;
-        opacity: min(1, root.shown * 2);
+        opacity: min(1, root.panel-shown * 2);
         drop-shadow-blur: 24px;
         drop-shadow-color: rgba(0, 0, 0, 0.45);
 
@@ -1220,10 +1392,31 @@ export component Overlay inherits Window {
             height: parent.height;
             opacity: root.content;
 
+            // The panel lies over a touch app.
+            if root.mirror-on && root.leave-w > 0 && !root.edit-on : Rectangle {
+                x: root.leave-x;
+                y: root.leave-y;
+                width: root.leave-w;
+                height: root.leave-h;
+                border-radius: root.radius;
+                background: root.leave-pressed ? root.pressed-color : root.widget-color;
+                animate background { duration: root.anim * 0.4; }
+                border-width: root.border-w;
+                border-color: root.border-color;
+                Text {
+                    width: parent.width - 16px;
+                    text: "Leave app";
+                    font-size: root.font-size;
+                    color: root.text-color;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+
             if root.heading != "" && !root.edit-on : Text {
-                x: root.pad;
+                x: root.pad + (root.mirror-on && root.leave-w > 0 ? root.leave-w + root.pad : 0);
                 y: root.pad;
-                width: (root.has-edit ? root.edit-x - root.pad : root.has-close ? root.close-x - root.pad : parent.width - root.pad) - root.pad;
+                width: max(0px, (root.has-edit ? root.edit-x - root.pad : root.has-close ? root.close-x - root.pad : parent.width - root.pad) - self.x);
                 height: root.header-h;
                 text: root.heading;
                 font-size: root.font-size * 1.6;
@@ -1407,7 +1600,7 @@ export component Overlay inherits Window {
     }
 
     // Layout editor: handle at the panel's inner edge that changes the panel size.
-    if root.edit-on && root.shown > 0.99 && !root.mirror-on && !root.ws-on && !root.pad-on && !root.st-on && !root.vol-on && !root.sw-alone : Rectangle {
+    if root.edit-on && root.panel-shown > 0.99 && !root.ws-on && !root.pad-on && !root.st-on && !root.vol-on && !root.sw-alone : Rectangle {
         x: root.edit-handle-x;
         y: root.edit-handle-y;
         width: root.edit-handle-w;
@@ -1435,146 +1628,6 @@ export component Overlay inherits Window {
             font-size: root.font-size * 0.8;
             font-weight: 700;
             color: #0d1626;
-        }
-    }
-
-    // Mirror view: the other monitor's picture, as large as fits and centered, or the
-    // zoomed part of it.
-    if root.mirror-on : Rectangle {
-        background: black;
-        opacity: root.shown;
-
-        if root.mirror-has-frame : Rectangle {
-            x: root.mirror-view-x;
-            y: root.mirror-view-y;
-            width: root.mirror-view-w;
-            height: root.mirror-view-h;
-            clip: true;
-            Image {
-                x: root.mirror-img-x;
-                y: root.mirror-img-y;
-                width: root.mirror-img-w;
-                height: root.mirror-img-h;
-                source: root.mirror-image;
-                source-clip-x: root.mirror-clip-x;
-                source-clip-y: root.mirror-clip-y;
-                source-clip-width: root.mirror-clip-w;
-                source-clip-height: root.mirror-clip-h;
-                image-fit: fill;
-            }
-        }
-
-        // Widgets over a touch app (app/stream_overlay.rs): the app's own buttons, then
-        // those of [[streams.overlay]] on top.
-        for item in root.sov-widgets : WidgetTile {
-            w: item;
-            opacity: root.sov-opacity;
-            accent-color: root.accent-color;
-            anim: root.anim;
-            line-color: root.border-color;
-            border-w: root.border-w;
-            edit-knob: root.edit-knob;
-            font-size: root.font-size;
-            muted-color: root.muted-color;
-            pressed-color: root.pressed-color;
-            radius: root.radius;
-            raised: root.raised;
-            shadow-color: root.shadow-color;
-            text-color: root.text-color;
-            widget-color: root.widget-color;
-        }
-
-        if !root.mirror-has-frame : Text {
-            x: root.pad;
-            width: parent.width - 2 * root.pad;
-            text: root.mirror-status;
-            font-size: root.font-size;
-            color: root.muted-color;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            wrap: word-wrap;
-        }
-
-        if root.mclose-shown : Rectangle {
-            x: root.mclose-x;
-            y: root.mclose-y;
-            width: root.mclose-w;
-            height: root.mclose-h;
-            border-radius: root.radius;
-            background: (root.mclose-pressed ? root.pressed-color : root.widget-color).with-alpha(0.8);
-            border-width: root.border-w;
-            border-color: root.border-color;
-            Text {
-                text: "✕";
-                font-size: root.font-size * 1.2;
-                color: root.text-color;
-            }
-        }
-
-        if root.mswitch-shown : Rectangle {
-            x: root.mswitch-x;
-            y: root.mswitch-y;
-            width: root.mswitch-w;
-            height: root.mswitch-h;
-            border-radius: root.radius;
-            background: (root.mswitch-pressed ? root.pressed-color : root.widget-color).with-alpha(0.8);
-            border-width: root.border-w;
-            border-color: root.border-color;
-            Text {
-                text: root.mswitch-text;
-                font-size: root.font-size;
-                color: root.text-color;
-                overflow: elide;
-            }
-        }
-
-        if root.mleft-shown : Rectangle {
-            x: root.mleft-x;
-            y: root.mleft-y;
-            width: root.mleft-w;
-            height: root.mleft-h;
-            border-radius: root.radius;
-            background: (root.mleft-pressed ? root.pressed-color : root.widget-color).with-alpha(0.8);
-            border-width: root.border-w;
-            border-color: root.border-color;
-            Text {
-                text: root.mleft-text;
-                font-size: root.font-size * 1.2;
-                color: root.text-color;
-            }
-        }
-
-        for m in root.mmenu : Rectangle {
-            x: m.x;
-            y: m.y;
-            width: m.w;
-            height: m.h;
-            border-radius: root.radius;
-            background: m.pressed ? root.pressed-color : root.widget-color;
-            border-width: root.border-w;
-            border-color: root.border-color;
-            drop-shadow-blur: 12px;
-            drop-shadow-color: rgba(0, 0, 0, 0.5);
-            Text {
-                text: m.label;
-                font-size: root.font-size;
-                color: root.text-color;
-                overflow: elide;
-            }
-        }
-
-        if root.mirror-note != "" : Rectangle {
-            y: parent.height - self.height - root.pad;
-            x: (parent.width - self.width) / 2;
-            width: note-text.preferred-width + 32px;
-            height: note-text.preferred-height + 16px;
-            border-radius: self.height / 2;
-            background: root.widget-color.with-alpha(0.8);
-            note-text := Text {
-                text: root.mirror-note;
-                font-size: root.font-size * 0.8;
-                color: root.muted-color;
-            }
         }
     }
 
@@ -3228,6 +3281,67 @@ export component Overlay inherits Window {
         }
 
         for b in root.tapp-buttons : Rectangle {
+            x: b.x;
+            y: b.y;
+            width: b.w;
+            height: b.h;
+            border-radius: root.radius;
+            background: b.active
+                ? (b.pressed ? root.accent-color.darker(0.25) : root.accent-color)
+                : (b.pressed ? root.pressed-color : root.widget-color);
+            border-width: b.active ? 0px : root.border-w;
+            border-color: root.border-color;
+            Text {
+                text: b.label;
+                font-size: root.font-size;
+                font-weight: b.active ? 700 : 400;
+                color: b.active ? #0d1626 : root.text-color;
+                overflow: elide;
+            }
+        }
+    }
+
+    // The box that offers to update the config's explanations.
+    if root.cfgbox-on : Rectangle {
+        background: #000000b8;
+
+        Rectangle {
+            x: root.cfgbox-x;
+            y: root.cfgbox-y;
+            width: root.cfgbox-w;
+            height: root.cfgbox-h;
+            border-radius: root.radius * 1.5;
+            background: root.panel-color;
+            border-width: 1px;
+            border-color: root.border-color;
+            drop-shadow-blur: 32px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: rgba(0, 0, 0, 0.6);
+        }
+
+        VerticalLayout {
+            x: root.cfgbox-x + root.cfgbox-pad;
+            y: root.cfgbox-y + root.cfgbox-pad;
+            width: root.cfgbox-w - 2 * root.cfgbox-pad;
+            height: root.cfgbox-text-h;
+            alignment: center;
+            spacing: root.font-size * 0.5;
+            Text {
+                text: root.cfgbox-title;
+                font-size: root.font-size * 1.3;
+                font-weight: 700;
+                color: root.text-color;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.cfgbox-text;
+                font-size: root.font-size * 0.85;
+                color: root.muted-color;
+                wrap: word-wrap;
+            }
+        }
+
+        for b in root.cfgbox-buttons : Rectangle {
             x: b.x;
             y: b.y;
             width: b.w;

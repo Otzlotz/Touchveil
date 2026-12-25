@@ -23,6 +23,12 @@ testing and the patched layer-shika. For installing and using it, see [README.md
   when the monitor went away can block it in the swap for good), the watching thread
   starts over itself. The monitor it was on is passed as `--monitor`, so it does not move to another
   monitor that happens to be the only one left. That also drops and reconnects the daemon connection and the tray icon.
+  Without `[overlay] monitor` and with several monitors (`crates/overlay/src/outputs.rs`)
+  it takes the one whose physical size matches the touchscreen's (range / resolution of
+  its axes, read from the daemon's virtual device, else from the only touchscreen; many
+  report no resolution), else the only built-in one, else the first. The first is just a
+  guess: the overlay shows a note, does not bind the virtual touchscreen to it, and
+  restarts with `--guessed-monitor` instead of `--monitor`.
 - **touchveil-common** holds what both share: edges and rotation, the socket protocol,
   paths and the instance lock.
 
@@ -633,9 +639,21 @@ is on the picture (no 60 ms wait, no pinch, no swipe to the next stream). The da
 treats the overlay as open, so it recognizes no edge gesture; the overlay watches for the
 panel gesture itself: `[gesture] fingers` fingers that came down in the `edge` strip and
 all moved inward by 6 % of the screen take every finger back from the program (`cancel`)
-and show the panel. The mirror and scratchpad gestures (`[mirror]`, `[scratchpad]` edge and
+and show the panel over the app (below). The mirror and scratchpad gestures (`[mirror]`, `[scratchpad]` edge and
 fingers, defaults as in the daemon: `Config::mirror_gesture`, `pad_gesture`) are watched
 for in the same way and open those views; custom edge gestures do not work over an app.
+
+**Panel over the app** (`[streams] panel = "over"`, `TouchApps::panel_over`): the app stays
+`st.live` in the mirror view, so it keeps its connection and frames and hears no `hidden`.
+The panel is drawn above the mirror view and moves by its own `over-progress`
+(`Overlay::move_panel`), because `progress` also fades the app's picture. `close_panel` is
+what ✕, a tap next to the panel, pushing it away, `auto_close_s` and closing buttons call:
+it closes only the panel over an app, else the overlay. While the panel is there, the
+edge gestures over the app are off. "Leave app" in the header (`Layout::leave`) and widgets
+that open another view (`Kind::opens_view`) call `leave_app`, after which the panel is the
+plain one; so it is when the app ends. With `panel_outside = "app"`, fingers next to the
+panel go to the app and its widgets. If neither "Leave app" (no header) nor the switcher's
+gesture could lead out of the app, the gesture leaves it, as with `panel = "leave"`.
 
 **Switcher** (`app/switcher.rs`): the same watching, with `[switcher] app_fingers` (1)
 from its `edge` (`Config::switcher_edge`, as in the daemon), opens a bar over the app with a card for the screen and
@@ -646,7 +664,7 @@ pushing the bar away goes back to it. With the overlay closed the daemon's switc
 gesture opens the same bar over the screen (`Switcher::alone`): it follows the fingers,
 there is no panel, and an app opened from it closes the overlay when it is left.
 
-**Pausing:** an app that is left (panel gesture, switcher, the overlay closing) hears
+**Pausing:** an app that is left (*Leave app*, switcher, the overlay closing) hears
 `hidden`, and `shown` when it comes back. Touchveil cannot stop a program's sound or game,
 so the program has to pause itself on `hidden`. The list marks apps that were told so as
 "paused" (`TouchApps::paused`) until they are shown again.
@@ -730,7 +748,7 @@ user's widgets, then the app's buttons, a finger that came down on one stays wit
 A plain app button sends `down` at once, `cancel` when the finger slides off (and no
 press when it comes back) or is taken back (`sov_release`: panel gesture, view closed),
 `up` when it lifts on it; a toggle switches when the finger lifts on it. Every finger,
-also one on a widget, counts for the panel gesture that leaves the app.
+also one on a widget, counts for the edge gestures over the app.
 
 **Test:** `tests/touchapps.sh` (see there) runs such a sender with a Python listener,
 and a `[[streams.overlay]]` over it; `tests/sdk.sh` presses the examples' own buttons.
@@ -1036,6 +1054,43 @@ undo, the picture popup's screenshot button (page 2), ‹, the three finger swip
 pages popup, exporting all pages, a restart, and that `--screenshot` fails without an
 overlay.
 
+### Tray
+
+The icon (`tray.rs`) is started before the monitor is looked for. While the overlay waits
+for its monitor, the menu says so and only *Edit config* and *Quit* work. Registering with
+the bar and every change of the icon happen in a thread of their own, because a bar that
+does not answer blocks them. After an error (no session bus yet, the bar ended while it was
+asked) that thread registers anew, after 1 s, then less and less often, at most 30 s apart.
+If the overlay cannot open, a notification names the reason, as far as sysfs and the
+device files tell (`touchscreen.rs`): no touchscreen, or no permission.
+A dark outline (`icon.rs`) keeps the light icon visible on light bars.
+
+The menu's entries (`tray.rs`) send `Msg::Tray(View)`; `app/tray.rs` opens the view.
+With the overlay closed it asks the daemon and shows the view once that opens; a request
+the daemon drops (a gesture is running, or there is no touchscreen) is forgotten after 2
+s, with a notification. Without a connection to the daemon (or if it breaks while
+waiting) the notification names the service; that also holds for the icon itself, which
+can be clicked when the menu is greyed out, and for a screenshot that should open the
+scratchpad. With the overlay open it leaves what is shown (a touch app hears `hidden`)
+and switches. Only the layout editor stays, because switching would throw changes away.
+
+*Edit config*, and *Text editor* in the layout editor (`open_config.rs`), do without
+`xdg-open`: it starts a terminal editor without a window and still reports success. The
+default app for `application/toml`, else `text/plain` (`xdg-mime`), is started in its
+own session, a `Terminal=true` one in `[apps] terminal`; then `$VISUAL`/`$EDITOR` in the
+terminal. In Hyprland, `j/clients` tells whether a window showed up. If none did after
+1.5 s, the window that took the file is focused: the app's own one naming it, or once
+the starter ended any that names it, or any of the app. After 5 s without a window a
+notification says so. A program that still runs after 20 s is left alone: no second
+editor is started, because its window may come later. Clicks meanwhile only say that the
+editor is still starting. Elsewhere only the exit code counts. Without an editor,
+`org.freedesktop.FileManager1.ShowItems` shows the file selected in its folder, else the
+default app for folders opens it; the last resort is a notification
+(`org.freedesktop.Notifications`, else Hyprland's own) and a warning card.
+
+**Test:** `tests/tray.sh` clicks the menu's entries over D-Bus, with scripts as editors and
+a stand-in for Hyprland's command socket.
+
 ### Warnings
 
 Messages that need attention (a config error, rows or folders of the app gallery that could
@@ -1240,6 +1295,7 @@ failing command shows a warning card and commands stop on close.
 | `[streams] app_mode` | `true` | Streams with `touchveil.mode=app` are touch apps (own list, every finger). |
 | `[streams] ask`, `always_show` | `true`, `[]` | Box for touch apps with `touchveil.show=ask`; apps shown without asking. |
 | `[streams] touchapps_tray` | `true` | "Open touch apps" in the tray menu. |
+| `[streams] panel`, `panel_outside` | `"over"`, `"close"` | The panel gesture lays the panel over a running touch app, or leaves it (`"leave"`); a finger next to that panel closes it or goes to the app (`"app"`). |
 | `[scratchpad] dir`, `export` | documents folder, `["md", "svg"]` | Where "Export" writes, and the choice its popup starts with: the first format (`md`/`svg`: Markdown + SVG, `pdf`, `png`; the popup remembers later picks). |
 | `[scratchpad] background`, `pattern`, `colors` | `"#1e1f24"`, `"dots"`, six colors | Look of the canvas and the colors to pick. |
 | `[scratchpad] snap_shapes`, `md_warning`, `tray` | `true`, `true`, `true` | Shape recognition, Markdown warning, tray entry. |
@@ -1251,7 +1307,7 @@ failing command shows a warning card and commands stop on close.
 | `[warnings] fade_after`, `badge` | `6`, `true` | Seconds until a card fades out (1 to 600); leave a yellow "!" in the bottom corner. |
 | `[apps] rows`, `categories` | `3`, `true` | Rows of icons, 2 to 5 (pinch or +/− change it and write it back); filter chips per main category. |
 | `[apps] ask_workspace`, `close_after_launch` | `true`, `true` | Ask on which workspace to start (Hyprland); close the overlay after starting. |
-| `[apps] terminal`, `prefix` | `""`, `""` | Terminal for `Terminal=true` apps; prefix for every command (e.g. `uwsm app --`). |
+| `[apps] terminal`, `prefix` | `""`, `""` | Terminal for `Terminal=true` apps (also for *Edit config*); prefix for every command (e.g. `uwsm app --`). |
 | `[apps] favorites`, `hide` | `[]`, `[]` | Desktop file ids shown first (and under ★), or left out. |
 | `[[apps.folder]] name`, `apps` | none | Folders of the gallery; also created and filled by holding an app. |
 
@@ -1260,12 +1316,32 @@ Changes to the daemon part (`device`, `rotate`, `[gesture]`, `[actions]`, the ge
 `systemctl --user restart touchveil-daemon` (except `[gesture] gather_ms`, which the overlay
 sends); the overlay reloads its part on the next open, `[[gestures]]` also while closed.
 
+### Updating the explanations
+
+`config.toml` is never overwritten, so after an update it lacks the explanations of new
+options. `config_update.rs` writes it anew from `config.example.toml` with the user's values,
+`[[lists]]` and own comments in it; options the user does not have are added commented out.
+The result is only used if it holds exactly the same settings. The old file is kept as
+`config.toml.old`.
+
+The overlay offers this in a box after the start (`app/config_box.rs`), at most once ever:
+`~/.local/share/touchveil/config-update-offered` is created before the box appears. Configs
+written by hand (hardly any comments of the example in them) are not asked about.
+`touchveil-overlay --update-config` does it at any time.
+
+**When you change or remove a comment in `config.example.toml`, add the old line to
+`config.old-comments.txt`.** A comment that is in neither file counts as the user's own, so a
+forgotten line stays in updated configs next to the new one.
+
+**Test:** `tests/config-update.sh` checks the box, the updated file and the command.
+
 ## Project structure
 
 ```
 Touchveil/
 ├── Cargo.toml, Cargo.lock    Cargo workspace
 ├── config.example.toml       commented example config (install.sh copies it)
+├── config.old-comments.txt   comments that earlier examples had (see "All options")
 ├── install.sh                build, install, permissions, service (--uninstall)
 ├── crates/
 │   ├── common/src/           shared by daemon and overlay
@@ -1300,6 +1376,7 @@ Touchveil/
 │   │       │   ├── streams.rs    list of streams, stream fullscreen, stream widget
 │   │       │   ├── stream_overlay.rs  widgets and buttons over a touch app
 │   │       │   ├── stream_input.rs  touches back to a stream's program
+│   │       │   ├── tray.rs       what the tray's entries open, also over another view
 │   │       │   ├── touch_apps.rs  touch apps: the box asking to show one, leaving one
 │   │       │   ├── switcher.rs    the bar with the screen and all touch apps
 │   │       │   ├── volume.rs     volume panel: master band, app columns, dragging, mute
@@ -1309,6 +1386,7 @@ Touchveil/
 │   │       │   │                 text boxes, pictures, clipboard and file picker (media.rs);
 │   │       │   │                 pages (pages.rs), cropping (crop.rs), screenshots (shot.rs)
 │   │       │   ├── gpu.rs        shows DMA-BUF frames as OpenGL textures
+│   │       │   ├── config_box.rs box that offers to update the config's explanations
 │   │       │   ├── warnings.rs   draws warning cards and badges, their touches
 │   │       │   └── widgets.rs    commands of buttons, toggles, sliders, displays
 │   │       ├── config.rs       [overlay], [theme], [grid], [mirror], [warnings], [[widget]], live reload
@@ -1346,10 +1424,13 @@ Touchveil/
 │   │       ├── motion.rs       spring back, double tap zoom and fling of the mirror
 │   │       ├── graphs.rs       graph widgets: sampling threads, scale, paths
 │   │       ├── sensors.rs      built-in graph sources from /proc and /sys
+│   │       ├── config_update.rs new explanations in an existing config.toml, --update-config
 │   │       ├── warnings.rs     warning cards: state, geometry, pushing away
 │   │       ├── exec.rs         commands with timeout and process groups
 │   │       ├── link.rs         connection to the daemon
+│   │       ├── touchscreen.rs  why the touchscreen does not work (missing, no permission)
 │   │       ├── tray.rs         tray icon
+│   │       ├── open_config.rs  "Edit config": editor, else folder, else notification
 │   │       ├── icon.rs         Touchveil's icon, drawn for the tray
 │   │       ├── ticker.rs       clock for displays and timeouts, frames of the fog
 │   │       └── outputs.rs      monitor selection, waiting for it, unplug
@@ -1374,6 +1455,8 @@ Touchveil/
 ├── tests/streams.sh          streams test: private PipeWire, GStreamer, headless Sway
 ├── tests/touchapps.sh        touch apps test: box, direct touch, protocol 2, panel gesture, switcher
 ├── tests/sdk.sh              SDK test: touchveil-check, Rust, C++, C#, Java and OpenGL examples as touch apps, headless Sway
+├── tests/tray.sh             tray test: menu over D-Bus, views, "Edit config", headless Sway
+├── tests/tray-icon.sh        tray icon test: hanging or restarting bar, late bus or monitor
 ├── tests/volume.sh           volume panel test: private PipeWire, test tones, headless Sway
 ├── tests/gestures.sh         custom gestures (overlay side) in a headless Sway
 ├── tests/warnings.sh         warning cards test in a headless Sway

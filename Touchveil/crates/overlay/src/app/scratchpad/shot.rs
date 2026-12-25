@@ -3,6 +3,7 @@
 //! picture pinned as its background, and the scratchpad opens on it.
 
 use super::{Popup, PAD_VIEW};
+use crate::app::View;
 use crate::app::{Msg, Overlay};
 use crate::link::send_to_daemon;
 use crate::scratchpad::images::{self, Stored};
@@ -98,7 +99,7 @@ impl Overlay {
         });
         self.pad_new_page(doc);
         if !self.open {
-            send_to_daemon(&self.writer, ToDaemon::OpenPad);
+            self.tray_open(View::Pad);
         } else if !self.pad.on {
             self.open_pad(false);
         } else {

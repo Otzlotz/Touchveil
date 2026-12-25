@@ -20,7 +20,7 @@ const PROXY_PRODUCT: u16 = 0x0001;
 /// device of that monitor; the overlay binds it to the monitor in Hyprland.
 /// Start of the mirror devices' names ("Touchveil mirror DP-1", see
 /// `touchveil_common::mirror_device_name`).
-const MIRROR_NAME: &str = "Touchveil mirror";
+const MIRROR_NAME: &str = touchveil_common::MIRROR_DEVICE_PREFIX;
 const MIRROR_PRODUCT: u16 = 0x0002;
 /// Value range of the mirror device's coordinates (0..=MIRROR_MAX on both axes).
 pub(crate) const MIRROR_MAX: i32 = 32767;

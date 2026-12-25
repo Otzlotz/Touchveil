@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// An app as the gallery shows it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
     /// Desktop file id, without `.desktop` (e.g. `org.kde.dolphin`).
     pub id: String,
@@ -292,10 +292,7 @@ fn list(v: &str) -> impl Iterator<Item = &str> {
 /// One desktop entry; `None` if it is no app to show.
 fn parse(id: &str, path: &Path, text: &str, env: &Env) -> Option<App> {
     let keys = entry_keys(text);
-    if keys.get("Type").map(String::as_str) != Some("Application")
-        || is_true(&keys, "NoDisplay")
-        || is_true(&keys, "Hidden")
-    {
+    if is_true(&keys, "NoDisplay") {
         return None;
     }
     if let Some(only) = keys.get("OnlyShowIn") {
@@ -308,12 +305,45 @@ fn parse(id: &str, path: &Path, text: &str, env: &Env) -> Option<App> {
             return None;
         }
     }
+    entry(id, path, &keys, env, None)
+}
+
+/// The installed app with the desktop file id `id` (with or without `.desktop`), set up to
+/// open `target`. Also finds apps that menus leave out.
+pub fn opener(id: &str, dirs: &[PathBuf], env: &Env, target: &Path) -> Option<App> {
+    let id = id.strip_suffix(".desktop").unwrap_or(id);
+    for d in dirs {
+        let mut files = Vec::new();
+        collect(d, "", &mut files, 0);
+        let Some((_, path)) = files.into_iter().find(|(i, _)| i == id) else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        return entry(id, &path, &entry_keys(&text), env, Some(target))
+            .filter(|a| executable(&a.exec[0], &env.path));
+    }
+    None
+}
+
+/// The app of an entry, opening `target` if given.
+fn entry(
+    id: &str,
+    path: &Path,
+    keys: &HashMap<String, String>,
+    env: &Env,
+    target: Option<&Path>,
+) -> Option<App> {
+    if keys.get("Type").map(String::as_str) != Some("Application") || is_true(keys, "Hidden") {
+        return None;
+    }
     if let Some(t) = keys.get("TryExec").filter(|t| !t.is_empty()) {
         if !executable(t, &env.path) {
             return None;
         }
     }
-    let name = localized(&keys, "Name", env)?;
+    let name = localized(keys, "Name", env)?;
     let icon_name = keys.get("Icon").cloned().unwrap_or_default();
     let exec = split_exec(
         keys.get("Exec")?,
@@ -321,13 +351,14 @@ fn parse(id: &str, path: &Path, text: &str, env: &Env) -> Option<App> {
             icon: &icon_name,
             name: &name,
             file: path,
+            target,
         },
     )?;
     if exec.is_empty() {
         return None;
     }
-    let comment = localized(&keys, "Comment", env)
-        .or_else(|| localized(&keys, "GenericName", env))
+    let comment = localized(keys, "Comment", env)
+        .or_else(|| localized(keys, "GenericName", env))
         .unwrap_or_default();
     Some(App {
         id: id.to_string(),
@@ -335,7 +366,7 @@ fn parse(id: &str, path: &Path, text: &str, env: &Env) -> Option<App> {
         comment,
         icon: crate::workspaces::appicon::resolve(&env.data_dirs, &icon_name),
         exec,
-        terminal: is_true(&keys, "Terminal"),
+        terminal: is_true(keys, "Terminal"),
         dir: keys.get("Path").filter(|p| !p.is_empty()).cloned(),
         group: keys.get("Categories").and_then(|c| group_of(c)),
         wm_class: keys
@@ -361,11 +392,14 @@ struct ExecCtx<'a> {
     icon: &'a str,
     name: &'a str,
     file: &'a Path,
+    /// What the app should open (`%f` `%u` and the like).
+    target: Option<&'a Path>,
 }
 
 /// Splits an `Exec=` value into arguments: double quotes group, a backslash in quotes
-/// escapes `"` `` ` `` `$` `\`. Field codes for files and URLs are left out (nothing is
-/// opened), `%i` `%c` `%k` are filled in, `%%` is `%`. `None` if the quotes are broken.
+/// escapes `"` `` ` `` `$` `\`. Field codes for files and URLs become the target (added at
+/// the end if there is none) or are left out without one, `%i` `%c` `%k` are filled in,
+/// `%%` is `%`. `None` if the quotes are broken.
 fn split_exec(exec: &str, ctx: &ExecCtx) -> Option<Vec<String>> {
     // Arguments with a flag: was it quoted (field codes only count unquoted).
     let mut raw: Vec<(String, bool)> = Vec::new();
@@ -415,6 +449,8 @@ fn split_exec(exec: &str, ctx: &ExecCtx) -> Option<Vec<String>> {
     if in_arg {
         raw.push((cur, quoted));
     }
+    let target = ctx.target.map(|t| t.to_string_lossy().into_owned());
+    let mut placed = false;
     let mut out = Vec::new();
     for (arg, quoted) in raw {
         if quoted {
@@ -422,6 +458,10 @@ fn split_exec(exec: &str, ctx: &ExecCtx) -> Option<Vec<String>> {
             continue;
         }
         match arg.as_str() {
+            "%f" | "%F" | "%u" | "%U" if target.is_some() => {
+                out.extend(target.clone());
+                placed = true;
+            }
             "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
             "%i" => {
                 if !ctx.icon.is_empty() {
@@ -430,18 +470,21 @@ fn split_exec(exec: &str, ctx: &ExecCtx) -> Option<Vec<String>> {
                 }
             }
             _ => {
-                let a = expand_codes(&arg, ctx);
+                let a = expand_codes(&arg, ctx, &mut placed);
                 if !a.is_empty() {
                     out.push(a);
                 }
             }
         }
     }
+    if !placed && !out.is_empty() {
+        out.extend(target);
+    }
     Some(out)
 }
 
-/// Field codes inside an argument.
-fn expand_codes(arg: &str, ctx: &ExecCtx) -> String {
+/// Field codes inside an argument; `placed` is set if the target was one.
+fn expand_codes(arg: &str, ctx: &ExecCtx, placed: &mut bool) -> String {
     let mut out = String::new();
     let mut chars = arg.chars();
     while let Some(c) = chars.next() {
@@ -453,6 +496,10 @@ fn expand_codes(arg: &str, ctx: &ExecCtx) -> String {
             Some('%') => out.push('%'),
             Some('c') => out.push_str(ctx.name),
             Some('k') => out.push_str(&ctx.file.to_string_lossy()),
+            Some('f' | 'F' | 'u' | 'U') if ctx.target.is_some() => {
+                out.extend(ctx.target.map(|t| t.to_string_lossy()));
+                *placed = true;
+            }
             // Files, URLs, the deprecated ones and unknown codes: left out.
             Some(_) | None => {}
         }
@@ -488,14 +535,25 @@ impl Launch<'_> {
         if app.terminal {
             cmd = format!("{} {cmd}", self.terminal_cmd());
         }
-        let prefix = self.prefix.trim();
-        if !prefix.is_empty() {
-            cmd = format!("{prefix} {cmd}");
-        }
+        cmd = self.prefixed(cmd);
         if let Some(d) = &app.dir {
             cmd = format!("cd {} && {cmd}", sh_quote(d));
         }
         cmd
+    }
+
+    /// The shell command that runs `cmd` (a shell command too) in a terminal.
+    pub fn in_terminal(&self, cmd: &str) -> String {
+        self.prefixed(format!("{} {cmd}", self.terminal_cmd()))
+    }
+
+    fn prefixed(&self, cmd: String) -> String {
+        let prefix = self.prefix.trim();
+        if prefix.is_empty() {
+            cmd
+        } else {
+            format!("{prefix} {cmd}")
+        }
     }
 
     fn terminal_cmd(&self) -> String {
@@ -510,9 +568,31 @@ impl Launch<'_> {
         }
         match std::env::var("TERMINAL") {
             Ok(t) if !t.is_empty() => format!("{} -e", sh_quote(&t)),
-            _ => "foot".into(),
+            _ => installed_terminal(&path).into(),
         }
     }
+}
+
+/// Terminals and how they take a command, tried in this order.
+const TERMINALS: [&str; 10] = [
+    "foot",
+    "kitty",
+    "alacritty -e",
+    "ghostty -e",
+    "wezterm start --",
+    "konsole -e",
+    "ptyxis --",
+    "kgx --",
+    "gnome-terminal --",
+    "xterm -e",
+];
+
+/// The first installed one of [`TERMINALS`].
+fn installed_terminal(path: &[PathBuf]) -> &'static str {
+    TERMINALS
+        .into_iter()
+        .find(|t| executable(t.split(' ').next().unwrap_or(t), path))
+        .unwrap_or(TERMINALS[0])
 }
 
 /// Hyprland's name for a workspace in a `workspace` rule: numbers as they are, special
@@ -545,6 +625,7 @@ mod tests {
             icon: "web",
             name: "Web",
             file: Path::new("/a/web.desktop"),
+            target: None,
         }
     }
 
@@ -574,6 +655,46 @@ mod tests {
         assert_eq!(s(r#"app "%u""#).unwrap(), ["app", "%u"]);
         assert_eq!(s("ed %k").unwrap(), ["ed", "/a/web.desktop"]);
         assert!(s(r#"app "open"#).is_none());
+    }
+
+    #[test]
+    fn exec_opens_a_file() {
+        let ctx = ExecCtx {
+            target: Some(Path::new("/my dir/c.toml")),
+            ..ctx()
+        };
+        let s = |e: &str| split_exec(e, &ctx).unwrap();
+        assert_eq!(s("micro %F"), ["micro", "/my dir/c.toml"]);
+        assert_eq!(s("ed --new %U -x"), ["ed", "--new", "/my dir/c.toml", "-x"]);
+        assert_eq!(s("ed --file=%f"), ["ed", "--file=/my dir/c.toml"]);
+        assert_eq!(s("ed"), ["ed", "/my dir/c.toml"]);
+    }
+
+    #[test]
+    fn openers_are_found_by_id() {
+        let dir = std::env::temp_dir().join(format!("touchveil-opener-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |n: &str, exec: &str| {
+            let text = format!(
+                "[Desktop Entry]\nType=Application\nName=E\nExec={exec} %f\n\
+                 Terminal=true\nNoDisplay=true\n"
+            );
+            std::fs::write(dir.join(n), text).unwrap();
+        };
+        write("ed.desktop", "sh");
+        write("gone.desktop", "touchveil-no-such-editor");
+        let env = Env {
+            path: vec!["/bin".into(), "/usr/bin".into()],
+            ..env()
+        };
+        let dirs = [dir.clone()];
+        let find = |id: &str| opener(id, &dirs, &env, Path::new("/c.toml"));
+        let app = find("ed.desktop").unwrap();
+        assert!(app.terminal);
+        assert_eq!(app.exec, ["sh", "/c.toml"]);
+        assert!(find("gone.desktop").is_none());
+        assert!(find("other.desktop").is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

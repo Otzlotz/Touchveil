@@ -1216,11 +1216,7 @@ impl Overlay {
                 })
             }),
             Act::Test => self.sheet_test(),
-            Act::TextEditor => {
-                if let Some(p) = &self.watched.path {
-                    crate::exec::spawn_args("xdg-open", &[p.as_os_str()]);
-                }
-            }
+            Act::TextEditor => self.open_config(),
         }
     }
 

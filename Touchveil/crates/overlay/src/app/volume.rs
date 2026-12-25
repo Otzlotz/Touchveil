@@ -196,8 +196,6 @@ pub(super) struct VolView {
     drag: Option<Drag>,
     last_tap: Option<(u32, Instant)>,
     pressed_mute: Option<u32>,
-    /// Open the panel once the daemon has opened the overlay (tray).
-    pub open_on_open: bool,
     model: Rc<VecModel<Value>>,
 }
 
@@ -216,7 +214,6 @@ impl VolView {
             drag: None,
             last_tap: None,
             pressed_mute: None,
-            open_on_open: false,
             model: Rc::new(VecModel::default()),
         }
     }
@@ -312,13 +309,8 @@ impl Overlay {
 
     /// Connected to PipeWire only while the panel or a master slider is shown.
     pub(super) fn vol_want(&self) {
-        let panel = self.open
-            && !self.mirror_on
-            && !self.ws.on
-            && !self.st.on
-            && !self.pad.on
-            && !self.vol.on;
-        let on = self.open && (self.vol.on || (panel && !self.master_widgets().is_empty()));
+        let on =
+            self.open && (self.vol.on || (self.panel_shown() && !self.master_widgets().is_empty()));
         self.volume.set_on(on);
     }
 

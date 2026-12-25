@@ -95,6 +95,29 @@ fn parse(monitors: &str, clients: &str) -> Result<HashMap<String, Client>, Strin
         .collect())
 }
 
+/// A window as "Edit config" looks for it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Window {
+    pub address: String,
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub title: String,
+    /// As in [`Client`].
+    #[serde(rename = "focusHistoryID", default, deserialize_with = "recent")]
+    pub recent: Option<u32>,
+}
+
+fn recent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    Ok(u32::try_from(i64::deserialize(d)?).ok())
+}
+
+/// All windows with their titles.
+pub fn windows(sock: &PathBuf) -> Result<Vec<Window>, String> {
+    let clients = crate::hypr::request(sock, "j/clients").map_err(|e| e.to_string())?;
+    serde_json::from_str(&clients).map_err(|e| format!("j/clients: {e}"))
+}
+
 /// Focuses the window (Hyprland shows its workspace on its monitor), or moves it to the
 /// active workspace of `monitor` and focuses it there.
 pub fn focus(sock: &PathBuf, address: &str, monitor: Option<&str>) -> Result<(), String> {
@@ -207,5 +230,8 @@ mod tests {
         assert_eq!(c["20"].monitor, None);
         assert_eq!(c["20"].recent, None);
         assert!(parse("[]", "{").is_err());
+        let w: Vec<Window> = serde_json::from_str(clients).unwrap();
+        assert_eq!((w[0].title.as_str(), w[0].recent), ("x", Some(0)));
+        assert_eq!((w[1].title.as_str(), w[1].recent), ("", None));
     }
 }

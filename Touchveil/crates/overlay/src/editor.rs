@@ -102,6 +102,24 @@ impl Editor {
         }
     }
 
+    /// Number of undo steps so far; for `undo_to` and `squash`.
+    pub fn steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Takes back everything after the first `steps` steps.
+    pub fn undo_to(&mut self, steps: usize) {
+        if steps < self.undo.len() {
+            self.state = self.undo.swap_remove(steps);
+            self.undo.truncate(steps);
+        }
+    }
+
+    /// Makes everything after the first `steps` steps a single one.
+    pub fn squash(&mut self, steps: usize) {
+        self.undo.truncate(steps + 1);
+    }
+
     /// Applies `f` as one undo step, if it changes anything.
     fn step(&mut self, f: impl FnOnce(&mut State)) -> bool {
         let before = self.state.clone();
@@ -196,19 +214,27 @@ impl Editor {
         i < self.state.data.len() && self.step(|s| s.data[i] = Some(data))
     }
 
+    /// `p` is inside the grid and free, not counting widget `i` itself.
+    fn fits(&self, i: usize, p: &Place) -> bool {
+        self.inside(p) && self.others(i, p).is_empty()
+    }
+
+    /// The largest place up to `size` that starts at `cell` and is free for widget `i`.
+    pub fn shrunk(&self, i: usize, (col, row): (u32, u32), size: (u32, u32)) -> Option<Place> {
+        (1..=size.1.max(1))
+            .rev()
+            .flat_map(|h| (1..=size.0.max(1)).rev().map(move |w| (w, h)))
+            .map(|(w, h)| Place { col, row, w, h })
+            .find(|p| self.fits(i, p))
+    }
+
     /// Where a widget of `size` fits: at `cell` if given (shrunk until it fits there),
     /// else at the first free place, row by row.
     pub fn free_place(&self, cell: Option<(u32, u32)>, size: (u32, u32)) -> Option<Place> {
         let s = &self.state;
         let n = s.places.len();
-        let fits = |p: &Place| self.inside(p) && self.others(n, p).is_empty();
-        let shrink = |col: u32, row: u32| {
-            (1..=size.1.max(1))
-                .rev()
-                .flat_map(|h| (1..=size.0.max(1)).rev().map(move |w| (w, h)))
-                .map(|(w, h)| Place { col, row, w, h })
-                .find(|p| fits(p))
-        };
+        let fits = |p: &Place| self.fits(n, p);
+        let shrink = |col: u32, row: u32| self.shrunk(n, (col, row), size);
         match cell {
             Some((col, row)) => shrink(col, row),
             None => {
@@ -246,10 +272,12 @@ impl Editor {
         })
     }
 
-    /// The grid can become `columns` x `rows` without a widget falling out.
+    /// The grid can become `columns` x `rows` without a widget falling out. A larger grid
+    /// from the file may stay or shrink.
     pub fn grid_fits(&self, columns: u32, rows: u32) -> bool {
-        GRID.contains(&columns)
-            && GRID.contains(&rows)
+        let ok = |new: u32, now: u32| new >= *GRID.start() && new <= now.max(*GRID.end());
+        ok(columns, self.state.columns)
+            && ok(rows, self.state.rows)
             && self
                 .state
                 .places
@@ -403,6 +431,18 @@ mod tests {
     }
 
     #[test]
+    fn a_larger_grid_from_the_file_can_shrink() {
+        let mut e = Editor::new(State {
+            columns: 16,
+            ..editor().state().clone()
+        });
+        assert!(!e.grid_fits(17, 6));
+        assert!(e.set_grid(16, 7));
+        assert!(e.set_grid(15, 7));
+        assert!(!e.grid_fits(16, 7));
+    }
+
+    #[test]
     fn panel_size_snaps_and_is_one_step() {
         assert_eq!(Editor::snap_size(0.47), 0.45);
         assert_eq!(Editor::snap_size(0.476), 0.5);
@@ -440,6 +480,30 @@ mod tests {
         e.undo();
         assert_eq!(e.state().places.len(), 4);
         assert!(!e.changed());
+    }
+
+    #[test]
+    fn a_draft_is_one_step_or_none() {
+        let mut e = editor();
+        e.put(3, p(4, 6, 1, 1));
+        let before = e.state().clone();
+        let steps = e.steps();
+        let draft = |e: &mut Editor| {
+            let i = e.add(p(1, 3, 2, 1), toml::Table::new()).unwrap();
+            // Its own cells do not count; next to the edge it shrinks.
+            assert_eq!(e.shrunk(i, (2, 3), (2, 1)), Some(p(2, 3, 2, 1)));
+            assert_eq!(e.shrunk(i, (4, 3), (2, 1)), Some(p(4, 3, 1, 1)));
+            assert!(e.put(i, p(2, 3, 2, 1)));
+        };
+        draft(&mut e);
+        e.undo_to(steps);
+        assert_eq!((e.state(), e.steps()), (&before, steps));
+        draft(&mut e);
+        e.squash(steps);
+        assert_eq!(e.steps(), steps + 1);
+        assert_eq!(e.state().places.len(), 5);
+        assert!(e.undo());
+        assert_eq!(e.state(), &before);
     }
 
     #[test]

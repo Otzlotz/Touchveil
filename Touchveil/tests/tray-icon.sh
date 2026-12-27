@@ -63,7 +63,7 @@ for k in list(os.environ):
         del os.environ[k]
 RUN = WORK + "/run"
 os.mkdir(RUN, 0o700)
-os.environ.update(HOME=WORK, XDG_RUNTIME_DIR=RUN, XDG_CONFIG_HOME=WORK, LC_ALL="C.UTF-8",
+os.environ.update(HOME=WORK, XDG_RUNTIME_DIR=RUN, XDG_CONFIG_HOME=WORK, XDG_STATE_HOME=WORK + "/state", LC_ALL="C.UTF-8",
                   DBUS_SESSION_BUS_ADDRESS=f"unix:path={RUN}/bus")
 CONFIG, SOCK = WORK + "/config.toml", RUN + "/touchveil.sock"
 procs, count = [], 0
@@ -191,7 +191,7 @@ try:
     start('[overlay]\nmonitor = "HEADLESS-2"\n')
     name = icon(b, "the icon without the monitor")
     menu = wait("the reason in the menu", lambda: (m := labels(name)) and any("HEADLESS-2" in x for x in m) and m)
-    for entry, on in {"Open overlay": False, "Screenshot to scratchpad": False, "Edit config": True, "Quit": True}.items():
+    for entry, on in {"Open overlay": False, "Screenshot to scratchpad": False, "Edit config": True, "Show log": True, "Quit": True}.items():
         if menu.get(entry) is not on:
             fail(f"{entry} should be {'on' if on else 'off'} while waiting: {menu}")
     busctl(name, "call", "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate", "ii", "0", "0")

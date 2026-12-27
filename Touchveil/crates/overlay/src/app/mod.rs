@@ -12,6 +12,7 @@ mod gpu;
 mod graphs;
 mod keys;
 mod mirror;
+mod mirror_box;
 mod scratchpad;
 mod stream_input;
 mod stream_overlay;
@@ -30,8 +31,9 @@ use crate::config::{self, Color, Config, Kind, CONFIRM_WINDOW};
 use crate::exec;
 use crate::fog::Fog;
 use crate::layout::Layout;
-use crate::link::Writer;
+use crate::link::{send_to_daemon, Writer};
 use crate::mirror::Mirror;
+use crate::open_config;
 use crate::outputs::Choice;
 use crate::ticker::{FrameClock, Ticker};
 use crate::viewport::Viewport;
@@ -42,7 +44,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::Instant;
-use touchveil_common::{MirrorMap, ToOverlay};
+use touchveil_common::{MirrorMap, ToDaemon, ToOverlay};
 pub use tray::View;
 
 /// Id of the config error among the warnings.
@@ -68,6 +70,8 @@ pub enum Msg {
     TrayUnanswered(u64),
     /// "Edit config" in the tray menu.
     OpenConfig,
+    /// "Show log" in the tray menu.
+    ShowLog,
     /// The config file was opened, or not.
     ConfigOpened(Result<(), String>),
     /// What ▶ Test in the editor's properties printed (its number, the text to show).
@@ -86,6 +90,8 @@ pub enum Msg {
     KeyRepeat(u64),
     /// Text or a picture for the scratchpad (clipboard, or a text file from the picker).
     PadClip(Result<crate::scratchpad::clip::Clip, String>),
+    /// The clipboard for a one-line field (number of the field, see `keys`).
+    FieldClip(u64, Result<crate::scratchpad::clip::Clip, String>),
     /// Take a screenshot for the scratchpad (control socket, tray): of this monitor, or
     /// of the one in `[scratchpad] screenshot_output`.
     Screenshot(Option<String>),
@@ -121,6 +127,8 @@ pub enum Msg {
     MirrorError(String),
     /// Showing a GPU frame failed; the mirror goes back to shared memory.
     MirrorGpuFailed(String),
+    /// Hyprland bound the mirror device of this monitor to it, or did not.
+    MirrorBound(String, bool),
     /// Time for the next frame of the fog wall.
     FogFrame,
     /// Time for the next step of the mirror picture's movement (spring, fling, zoom).
@@ -231,6 +239,8 @@ enum Target {
     TappAsk(touch_apps::TappHit),
     /// The box that offers to update the config's explanations.
     ConfigBox(config_box::Hit),
+    /// The box that asks which monitor to mirror.
+    MirrorBox(mirror_box::Hit),
     /// The switcher over a touch app: a tap picks a card, moving sideways scrolls.
     Switcher {
         start: (f32, f32),
@@ -313,6 +323,8 @@ pub struct Overlay {
     gpu_failed: bool,
     /// What the current frames show on the mirrored monitor.
     mirror_area: crate::mirror::Area,
+    /// Why touches on the mirror do not arrive as they should.
+    mirror_trouble: mirror::Trouble,
     /// Last mirror map sent to the daemon.
     sent_map: Option<MirrorMap>,
     /// Custom gestures that are on, in the order the daemon knows them.
@@ -361,6 +373,8 @@ pub struct Overlay {
     tapps: touch_apps::TouchApps,
     /// Offers once to update the config's explanations.
     config_box: config_box::ConfigBox,
+    /// Asks which monitor to mirror while none is set.
+    mirror_box: mirror_box::MirrorBox,
     /// The bar to leave a touch app or go to another one.
     sw: switcher::Switcher,
     /// Widgets and buttons over the touch app shown.
@@ -420,11 +434,12 @@ impl Overlay {
             gpu: None,
             gpu_failed: false,
             mirror_area: None,
+            mirror_trouble: Default::default(),
             sent_map: None,
             gestures: Vec::new(),
             sent_gestures: None,
             gesture_hint_serial: 0,
-            binder: crate::hypr::Binder::spawn(),
+            binder: crate::hypr::Binder::spawn(tx.clone()),
             monitor: monitor.name,
             monitor_guessed: monitor.guessed,
             fog: Fog::default(),
@@ -444,6 +459,7 @@ impl Overlay {
             st: streams::StView::new(),
             tapps: touch_apps::TouchApps::new(),
             config_box: config_box::ConfigBox::new(watched.path.as_deref()),
+            mirror_box: Default::default(),
             sw: switcher::Switcher::new(),
             sov: stream_overlay::SovView::new(),
             volume: crate::volume::Volume::spawn(tx.clone()),
@@ -527,6 +543,7 @@ impl Overlay {
         self.close_mirror();
         self.tapp_closed();
         self.config_box_closed();
+        self.mirror_box_close();
         self.st_want();
         self.close_volume();
         self.vol_want();
@@ -669,6 +686,8 @@ impl Overlay {
                 self.set_tray_connected(true);
                 self.sent_map = None; // a new daemon connection starts without a map
                 self.sent_gestures = None; // nor gestures
+                                           // The config may have changed while nobody told the daemon.
+                send_to_daemon(&self.writer, ToDaemon::Reload);
                 self.send_gestures();
                 self.config_box_ask();
             }
@@ -681,6 +700,7 @@ impl Overlay {
             Msg::Tray(view) => self.tray_open(view),
             Msg::TrayUnanswered(serial) => self.tray_unanswered(serial),
             Msg::OpenConfig => self.open_config(),
+            Msg::ShowLog => open_config::show_log(self.open_settings()),
             Msg::ConfigOpened(res) => self.config_opened(res),
             Msg::Volume(l) => self.vol_listing(l),
             Msg::PadExported(res) => self.pad_exported(res),
@@ -690,6 +710,7 @@ impl Overlay {
             Msg::KeyRepeat(gen) => self.key_repeat(gen),
             Msg::EditTested(seq, out) => self.sheet_tested(seq, out),
             Msg::PadClip(res) => self.pad_clip(res),
+            Msg::FieldClip(field, res) => self.field_clip(field, res),
             Msg::PadPicture(res) => self.pad_picture(res),
             Msg::Screenshot(output) => self.screenshot(output),
             Msg::PadShot(res) => self.pad_shot(res),
@@ -765,6 +786,8 @@ impl Overlay {
             Msg::Read { gen, idx, res } => self.on_read(gen, idx, res),
             Msg::MirrorFrame => self.show_mirror_frame(),
             Msg::MirrorError(e) => self.mirror_error(e),
+            Msg::MirrorBound(output, ok) => self.mirror_bound(output, ok),
+            Msg::Daemon(ToOverlay::MirrorNoTouch) => self.mirror_no_touch(),
             Msg::MirrorGpuFailed(e) => self.gpu_failed(e),
             Msg::FogFrame => self.fog_frame(),
             Msg::MotionFrame => self.motion_frame(),

@@ -36,3 +36,5 @@
 # only needed with multiple monitors (names: hyprctl monitors)
 # panel gesture ([gesture] edge and fingers, moved inward) leaves it for the panel, and the
 # mirror and scratchpad gestures work over it as well. One finger from the bottom edge
+# Changes to trigger/edge/fingers need: systemctl --user restart touchveil-daemon
+# monitor to mirror (names: hyprctl monitors); required for the widget

@@ -128,6 +128,9 @@ jobs:
       - name: Tray (headless Sway)
         run: timeout 180 tests/tray.sh
 
+      - name: Mirror setup (headless Sway)
+        run: timeout 120 tests/mirror-setup.sh
+
       - name: Tray icon (headless Sway)
         run: timeout 120 tests/tray-icon.sh
 

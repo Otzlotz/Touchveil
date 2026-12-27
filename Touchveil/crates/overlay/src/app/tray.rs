@@ -3,7 +3,7 @@
 
 use super::{Msg, Overlay};
 use crate::link::send_to_daemon;
-use crate::open_config::{self, Settings};
+use crate::open_config::{self, Settings, What};
 use crate::touchscreen;
 use std::time::Duration;
 use touchveil_common::ToDaemon;
@@ -136,6 +136,7 @@ impl Overlay {
         }
         let there = !self.tapps.asking()
             && !self.config_box.shown()
+            && !self.mirror_box.shown()
             && !self.sw.on()
             && match view {
                 View::Panel => !self.panel_covered(),
@@ -152,6 +153,7 @@ impl Overlay {
         self.tray_to_panel(direct);
         match view {
             View::Panel => {}
+            View::Mirror if self.cfg.mirror.output.is_none() => self.mirror_box_open(direct),
             View::Mirror => self.open_mirror(direct, None),
             View::Streams => {
                 self.st.apps = false;
@@ -178,6 +180,7 @@ impl Overlay {
             self.tapp_closed();
             self.config_box_closed();
         }
+        self.mirror_box_close();
         self.sw_leave();
         self.close_overview();
         self.close_streams();
@@ -188,17 +191,21 @@ impl Overlay {
         self.st_want();
     }
 
+    /// How to start an editor.
+    pub(super) fn open_settings(&self) -> Settings {
+        Settings {
+            terminal: self.cfg.apps.terminal.clone(),
+            prefix: self.cfg.apps.prefix.clone(),
+        }
+    }
+
     /// "Edit config" in the tray, "Text editor" in the layout editor.
     pub(super) fn open_config(&mut self) {
         let Some(path) = self.watched.path.clone() else {
             return;
         };
-        let settings = Settings {
-            terminal: self.cfg.apps.terminal.clone(),
-            prefix: self.cfg.apps.prefix.clone(),
-        };
         let tx = self.tx.clone();
-        open_config::open(path, settings, move |res| {
+        open_config::open(What::Config, path, self.open_settings(), move |res| {
             if let Err(e) = &res {
                 open_config::notify("Touchveil", e);
             }

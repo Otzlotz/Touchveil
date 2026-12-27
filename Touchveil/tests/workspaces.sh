@@ -21,7 +21,7 @@
 #      workspace,
 #   7. holding an app starts editing; carried onto another app it makes a folder (written
 #      into the config), onto a folder it goes in; "Done" ends editing, a tap opens the
-#      folder as a window, a tap on its name renames it (wtype), its "-" on an app and
+#      folder as a window, a tap on its name renames it (wtype, Ctrl+V), its "-" on an app and
 #      carrying an app out of the window take them out, the folder's "-" deletes it
 #      (without a crash); carrying an app, a second finger collects more into the stack,
 #      which makes one folder; a tap on a folder while editing shows it on the stage, and
@@ -36,11 +36,13 @@ BIN=$(realpath "${1:-target/debug/touchveil-overlay}")
 SHOTS=${2:-}
 [ -x "$BIN" ] || { echo "not found: $BIN (cargo build -p touchveil-overlay)"; exit 1; }
 command -v wtype >/dev/null || { echo "needs wtype"; exit 1; }
+command -v wl-copy >/dev/null || { echo "needs wl-copy (wl-clipboard)"; exit 1; }
 [ -n "$SHOTS" ] && mkdir -p "$SHOTS" && SHOTS=$(realpath "$SHOTS")
 
 WORK=$(mktemp -d)
 export XDG_RUNTIME_DIR="$WORK/run"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
+export XDG_STATE_HOME="$WORK/state"  # the log
 unset WAYLAND_DISPLAY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
 SOCK="$XDG_RUNTIME_DIR/touchveil.sock"
 FAKE="$WORK/fake-compositor"
@@ -339,8 +341,11 @@ shot 15-folder-open
 tap 0.6 0.071
 sleep 0.5 # the keyboard focus moves to the overlay
 wtype -k Shift_L -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k BackSpace \
-    -k BackSpace -k BackSpace -k BackSpace -k BackSpace "Tools"
+    -k BackSpace -k BackSpace -k BackSpace -k BackSpace "Too"
+printf "ls\n" | wl-copy
 sleep 0.3
+wtype -k Shift_L -s 300 -M ctrl v -m ctrl
+sleep 0.7
 shot 16-folder-rename
 wtype -k Shift_L -k Return
 expect_in "$WORK/config.toml" 'name = "Tools"'

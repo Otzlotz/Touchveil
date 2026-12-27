@@ -14,7 +14,9 @@
 #   4. "Edit config" (with a stand-in for Hyprland's command socket, and scripts as
 #      programs) opens a terminal editor in a terminal, brings a window that took the file
 #      to the front, does not start a second editor while one is slow, falls back to
-#      $EDITOR, then to the folder in the default file manager, and last to a notification.
+#      $EDITOR, then to the folder in the default file manager, and last to a notification,
+#   5. "Show log" opens the messages of this run, of the service (a script stands in for
+#      journalctl) and of the run before, also the last ones of a crash.
 # Needs busctl, dbus-daemon, sway, grim and xdg-mime.
 set -euo pipefail
 
@@ -389,6 +391,38 @@ row = 1
     edit_config()
     wait("the notification", lambda: any(a.startswith("notify") and CONFIG in a for a in asked))
     print("ok: a notification if nothing opens")
+
+    # 5. Show log.
+    LOGS = WORK + "/state/touchveil"
+    script("journalctl", 'echo "service says hello: $*"\n')
+    default("ed2")
+    mode = os.stat(LOGS + "/overlay.log").st_mode & 0o777
+    if mode != 0o600:
+        fail(f"the log's mode is {mode:o}")
+    p = procs[-1]
+    # A crash: the last lines must still get into the log.
+    os.kill(p.pid, signal.SIGABRT)
+    p.wait()
+    daemon = Daemon()
+    p = overlay()
+    # A second start must not take the running one's log away.
+    subprocess.run([BIN, "--socket", SOCK, "--config", CONFIG], capture_output=True, timeout=10)
+    for f in glob.glob(WORK + "/window-*") + glob.glob(STARTED):
+        os.remove(f)
+    click("Show log")
+    wait("the log in the editor", lambda: started() == f"editor: {LOGS}/touchveil-log.txt\n")
+    text = open(LOGS + "/touchveil-log.txt").read()
+    this, service, before = re.split("^=====.*=====$", text, flags=re.M)[1:]
+    for what, part, want in [("this run", this, "Monitor: HEADLESS-1"), ("this run", this, f"config: {CONFIG}"),
+                             ("the service", service, "service says hello: --user -u touchveil-daemon"),
+                             ("the run before", before, "Edit config: No editor opened")]:
+        if want not in part:
+            fail(f"{what}: no \"{want}\" in the log:\n{text}")
+    if "Edit config" in this:
+        fail(f"the run before is mixed into this one:\n{text}")
+    if "Monitor: HEADLESS-1" not in open(WORK + "/overlay.log").read().split("No editor opened")[-1]:
+        fail("the messages no longer reach stderr")
+    print("ok: the log of this run, the service and the run before")
 finally:
     for p in reversed(procs):
         try:

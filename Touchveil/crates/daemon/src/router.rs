@@ -6,6 +6,7 @@
 use crate::config::{Config, Edge};
 use crate::device::MIRROR_MAX;
 use crate::gestures::{self, Outcome};
+use crate::server::Link;
 use evdev::uinput::VirtualDevice;
 use evdev::{AbsoluteAxisCode, EventType, InputEvent, KeyCode};
 use std::collections::VecDeque;
@@ -137,14 +138,13 @@ const MAX_MIRROR_DEVICES: usize = 8;
 /// The mirror devices, one per mirrored monitor, created when first needed.
 pub(crate) struct MirrorDevices<S: Sink> {
     devs: Vec<(String, S)>,
-    /// `None`: no mirror configured, touches on the mirror stay in the overlay.
-    make: Option<MakeMirror<S>>,
-    /// Monitors whose device could not be created (not tried again).
+    make: MakeMirror<S>,
+    /// Monitors whose device could not be created (not tried again until the config changes).
     failed: Vec<String>,
 }
 
 impl<S: Sink> MirrorDevices<S> {
-    pub(crate) fn new(make: Option<MakeMirror<S>>) -> Self {
+    pub(crate) fn new(make: MakeMirror<S>) -> Self {
         Self {
             devs: Vec::new(),
             make,
@@ -158,8 +158,7 @@ impl<S: Sink> MirrorDevices<S> {
         let i = match pos {
             Some(i) => i,
             None => {
-                let make = self.make.as_mut().filter(|_| create)?;
-                if self.failed.iter().any(|o| o == output) {
+                if !create || self.failed.iter().any(|o| o == output) {
                     return None;
                 }
                 if self.devs.len() >= MAX_MIRROR_DEVICES {
@@ -167,7 +166,7 @@ impl<S: Sink> MirrorDevices<S> {
                     self.failed.push(output.to_string());
                     return None;
                 }
-                match make(output) {
+                match (self.make)(output) {
                     Ok(dev) => {
                         self.devs.push((output.to_string(), dev));
                         self.devs.len() - 1
@@ -230,6 +229,8 @@ pub(crate) struct Router<S: Sink> {
     group: Option<Group>,
     /// Times the running custom edge gesture fired.
     edge_steps: u32,
+    /// The overlay asked to read the config again.
+    reload: bool,
 }
 
 impl<S: Sink> Router<S> {
@@ -240,10 +241,10 @@ impl<S: Sink> Router<S> {
         mirrors: MirrorDevices<S>,
         nslots: usize,
         cur: usize,
-        client: Option<UnixStream>,
+        link: Link,
     ) -> Self {
-        Self {
-            cfg,
+        let mut router = Self {
+            cfg: Config::default(),
             geo,
             vdev,
             slots: vec![Slot::default(); nslots],
@@ -255,7 +256,7 @@ impl<S: Sink> Router<S> {
             progress: 0.0,
             samples: VecDeque::new(),
             hint: None,
-            client,
+            client: link.client,
             touching: false,
             mirrors,
             mout: Vec::new(),
@@ -264,10 +265,43 @@ impl<S: Sink> Router<S> {
             next_id: 0,
             mpointer: false,
             map: None,
-            rbuf: Vec::new(),
-            gestures: Gestures::default(),
+            rbuf: link.rbuf,
+            gestures: link.gestures,
             group: None,
             edge_steps: 0,
+            reload: false,
+        };
+        router.set_config(cfg);
+        router
+    }
+
+    /// Whether to read the config again now: the overlay asked for it, and no gesture is
+    /// running or about to start.
+    pub(crate) fn wants_config(&mut self) -> bool {
+        let busy = self.mode == Mode::Dragging
+            || self.slots.iter().any(|s| s.role == Role::Candidate)
+            || self.group.is_some();
+        !busy && std::mem::take(&mut self.reload)
+    }
+
+    /// Takes over the settings. The mirror devices of the monitors in them are created
+    /// right away, so Hyprland already knows them when the first touch comes; others when
+    /// the overlay first shows their monitor (a workspace moved there).
+    pub(crate) fn set_config(&mut self, mut cfg: Config) {
+        cfg.gesture.fingers = cfg.gesture.fingers.min(self.slots.len());
+        self.cfg = cfg;
+        self.mirrors.failed.clear();
+        for output in self.cfg.mirror_outputs() {
+            self.mirrors.get(&output, true);
+        }
+    }
+
+    /// The connection to the overlay, for the next touchscreen.
+    pub(crate) fn into_link(self) -> Link {
+        Link {
+            client: self.client,
+            rbuf: self.rbuf,
+            gestures: self.gestures,
         }
     }
 
@@ -326,7 +360,7 @@ impl<S: Sink> Router<S> {
     /// Sends what is pending on the mirror device. Errors only cost the mirror's touches,
     /// so they are logged, not fatal.
     fn emit_mirror(&mut self) {
-        let touching = self.slots.iter().any(|s| s.role == Role::Mirror);
+        let touching = !self.mpointer && self.slots.iter().any(|s| s.role == Role::Mirror);
         if touching != self.mtouching {
             self.mout.push(InputEvent::new(
                 EventType::KEY.0,
@@ -425,11 +459,14 @@ impl<S: Sink> Router<S> {
     /// monitor (the lift has to reach the old monitor's device).
     fn set_map(&mut self, map: Option<MirrorMap>) {
         let old = self.map.as_ref().map(|m| &m.output);
-        if old.is_some() && old != map.as_ref().map(|m| &m.output) {
+        let changed = old != map.as_ref().map(|m| &m.output);
+        if old.is_some() && changed {
             self.release_mirror_fingers();
         }
         if let Some(m) = map.as_ref().filter(|m| !m.pointer) {
-            self.mirrors.get(&m.output, true);
+            if self.mirrors.get(&m.output, true).is_none() && changed {
+                self.send(ToOverlay::MirrorNoTouch);
+            }
         }
         self.map = map;
     }
@@ -657,13 +694,7 @@ impl<S: Sink> Router<S> {
         }
         if let Target::Custom(_) = self.drag {
             // It already fired while moving; the other fingers are swallowed.
-            for s in &mut self.slots {
-                if s.role == Role::Gesture {
-                    s.role = Role::Dead;
-                }
-            }
-            self.mode = Mode::Normal;
-            self.progress = 0.0;
+            self.cancel_drag();
             return;
         }
         let g = &self.cfg.gesture;
@@ -671,18 +702,32 @@ impl<S: Sink> Router<S> {
         let flung = self.progress >= FLING_MIN && speed >= FLING_SPEED;
         let pulled = self.progress >= g.open_threshold && speed > -FLING_SPEED;
         let open = (flung || pulled) && self.client.is_some();
-        for s in &mut self.slots {
-            if s.role == Role::Gesture {
-                s.role = Role::Dead; // swallow the remaining fingers until lifted
-            }
-        }
         if open {
+            self.swallow_gesture_fingers();
             self.open_overlay(self.drag);
         } else {
-            self.mode = Mode::Normal;
-            self.progress = 0.0;
-            self.send_progress(0.0);
+            self.cancel_drag();
         }
+    }
+
+    /// The gesture's fingers do nothing more until they are lifted.
+    fn swallow_gesture_fingers(&mut self) {
+        for s in &mut self.slots {
+            if s.role == Role::Gesture {
+                s.role = Role::Dead;
+            }
+        }
+    }
+
+    /// Ends a running gesture without opening anything: what was being pulled in goes back.
+    fn cancel_drag(&mut self) {
+        if self.mode != Mode::Dragging {
+            return;
+        }
+        self.swallow_gesture_fingers();
+        self.mode = Mode::Normal;
+        self.progress = 0.0;
+        self.send_progress(0.0);
     }
 
     /// Drag speed in progress per second (positive: into the screen).
@@ -697,8 +742,10 @@ impl<S: Sink> Router<S> {
         (p1 - p0) / dt
     }
 
-    /// After SYN_DROPPED: discard state, release virtual fingers.
-    fn reset(&mut self) {
+    /// After SYN_DROPPED or when the touchscreen is gone: discard state, release virtual
+    /// fingers.
+    pub(crate) fn reset(&mut self) {
+        self.cancel_drag();
         for i in 0..self.slots.len() {
             match self.slots[i].role {
                 Role::Forward => self.push(i, Self::release_ev()),
@@ -1198,15 +1245,8 @@ impl<S: Sink> Router<S> {
         match c.read(&mut buf) {
             Ok(0) => self.drop_client(),
             Ok(n) => {
-                // Lines can arrive in pieces; keep the unfinished end for the next read.
-                self.rbuf.extend_from_slice(&buf[..n]);
-                while let Some(end) = self.rbuf.iter().position(|&b| b == b'\n') {
-                    let line: Vec<u8> = self.rbuf.drain(..=end).collect();
-                    self.on_client_line(String::from_utf8_lossy(&line).trim_end());
-                }
-                if self.rbuf.len() > MAX_LINE {
-                    eprintln!("Overlay: line too long, dropped.");
-                    self.rbuf.clear();
+                for line in take_lines(&mut self.rbuf, &buf[..n]) {
+                    self.on_client_line(&line);
                 }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {}
@@ -1227,10 +1267,27 @@ impl<S: Sink> Router<S> {
             Ok(ToDaemon::OpenPad) if self.mode == Mode::Normal => self.open_overlay(Target::Pad),
             Ok(ToDaemon::Open | ToDaemon::OpenMirror | ToDaemon::OpenPad) => {}
             Ok(ToDaemon::MirrorMap(map)) => self.set_map(map),
+            Ok(ToDaemon::Reload) => self.reload = true,
             Ok(ToDaemon::Gestures(g)) => self.set_gestures(g),
             Err(e) => eprintln!("Overlay: {e}"),
         }
     }
+}
+
+/// Adds what was read to `rbuf` and takes the complete lines out. Lines can arrive in
+/// pieces; the unfinished end stays for the next read.
+pub(crate) fn take_lines(rbuf: &mut Vec<u8>, read: &[u8]) -> Vec<String> {
+    rbuf.extend_from_slice(read);
+    let mut lines = Vec::new();
+    while let Some(end) = rbuf.iter().position(|&b| b == b'\n') {
+        let line: Vec<u8> = rbuf.drain(..=end).collect();
+        lines.push(String::from_utf8_lossy(&line).trim_end().to_string());
+    }
+    if rbuf.len() > MAX_LINE {
+        eprintln!("Overlay: line too long, dropped.");
+        rbuf.clear();
+    }
+    lines
 }
 
 /// Prepare the connection to the overlay. Reading only happens after POLLIN, so only

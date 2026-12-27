@@ -17,7 +17,7 @@
  *     tv_close(s);
  *
  * A program that draws with the GPU opens the surface with TV_GPU and renders into
- * the surface's buffers (linear RGBA DMA-BUFs) instead of sending pixels:
+ * the surface's buffers (RGBA DMA-BUFs) instead of sending pixels:
  *
  *     tv_buffer b;
  *     if (tv_acquire_buffer(s, &b) > 0) {
@@ -91,8 +91,10 @@ typedef struct tv_event {
 } tv_event;
 
 /* A GPU buffer of a TV_GPU surface: width x height pixels, DRM format `fourcc`
- * (DRM_FORMAT_ABGR8888: bytes R, G, B, A, OpenGL's GL_RGBA8), linear (`modifier` 0),
- * one plane at `offset`, rows `stride` bytes apart, row 0 at the top. A surface has the
+ * (DRM_FORMAT_ABGR8888: bytes R, G, B, A, OpenGL's GL_RGBA8), one plane at `offset`, rows
+ * `stride` bytes apart, row 0 at the top. The layout is `modifier`: linear (0) where the
+ * GPU can render into that, else the driver's own (NVIDIA), so always pass it on when
+ * importing. A surface has the
  * same few buffers for its whole life: import each `id` once and keep it. `fd` belongs
  * to the surface: do not close it (dup it to keep it longer than the surface). */
 typedef struct tv_buffer {

@@ -1,12 +1,15 @@
-//! The layout editor's sheet over the grid: "Add widget" (the types and ready-made
-//! templates) and a widget's properties (a form made from `widget_form`). Text fields
+//! The layout editor's sheet next to the grid: "Add widget" (the types and ready-made
+//! templates) and a widget's properties (a form made from `widget_form`). A new widget is
+//! a draft, shown in the grid, until "Add" below its properties. Text fields
 //! take the real keyboard while one is tapped, like the scratchpad's text boxes. One
 //! finger scrolls the sheet; a tap uses what is under it.
 
+use super::editor::Draft;
 use super::view::{color, num};
 use super::{Msg, Overlay};
 use crate::config::Color;
 use crate::layout::Rect;
+use crate::scratchpad::clip::one_line;
 use crate::scratchpad::edit::{Action, Editor as TextEditor};
 use crate::widget_form::{self as form, Field, FieldKind, FieldRef};
 use layer_shika::slint::{ModelRc, VecModel};
@@ -38,6 +41,12 @@ pub(super) enum SheetKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
     Close,
+    /// From a new widget back to the types.
+    Back,
+    /// Drops the new widget.
+    Discard,
+    /// Keeps the new widget.
+    Confirm,
     /// A new widget of `form::TYPES[k]`.
     Type(usize),
     /// A new widget from `form::TEMPLATES[k]`.
@@ -223,9 +232,30 @@ impl Overlay {
         (self.fs() * 2.0).max(44.0)
     }
 
-    /// The sheet covers the grid (panel coordinates).
+    /// Beside the panel or in a part of it, never over the grid (panel coordinates).
     pub(super) fn sheet_rect(&self) -> Rect {
-        self.layout.area
+        self.layout.sheet
+    }
+
+    pub(super) fn sheet_shown(&self) -> bool {
+        self.sheet().is_some()
+    }
+
+    /// What the sheet is about, to mark it in the grid: the widget or the chosen cell.
+    pub(super) fn sheet_marks(&self) -> Option<Rect> {
+        match self.sheet()?.kind {
+            SheetKind::Add { cell } => cell.map(|(c, r)| self.layout.place(c, r, 1, 1)),
+            SheetKind::Form { i } => self.layout.widgets.get(i).copied(),
+        }
+    }
+
+    /// Opens, switches or closes the sheet; the grid makes room for it.
+    fn sheet_show(&mut self, kind: Option<SheetKind>) {
+        if let Some(ev) = &mut self.edit {
+            ev.sheet = kind.map(Sheet::new);
+        }
+        self.size = (0.0, 0.0);
+        self.relayout();
     }
 
     fn sheet(&self) -> Option<&Sheet> {
@@ -263,29 +293,88 @@ impl Overlay {
 
     pub(super) fn sheet_open_add(&mut self, cell: Option<(u32, u32)>) {
         self.sheet_commit();
-        if let Some(ev) = &mut self.edit {
-            ev.sheet = Some(Sheet::new(SheetKind::Add { cell }));
+        if let Some(s) = self.sheet_mut() {
+            if matches!(s.kind, SheetKind::Add { .. }) {
+                // Only another cell: the list stays where it is scrolled to.
+                s.kind = SheetKind::Add { cell };
+                s.note = None;
+                self.edit_render();
+                return;
+            }
         }
-        self.edit_render();
+        self.sheet_show(Some(SheetKind::Add { cell }));
     }
 
     pub(super) fn sheet_open_form(&mut self, i: usize) {
         self.sheet_commit();
-        if let Some(ev) = &mut self.edit {
-            ev.sheet = Some(Sheet::new(SheetKind::Form { i }));
+        if self
+            .sheet()
+            .is_some_and(|s| s.kind == SheetKind::Form { i })
+        {
+            self.edit_render();
+            return;
         }
+        self.sheet_show(Some(SheetKind::Form { i }));
+        // Another finger may have deleted the widget in the meantime.
+        self.sheet_check();
         self.edit_render();
     }
 
     pub(super) fn sheet_close(&mut self) {
         self.sheet_commit();
-        if let Some(ev) = &mut self.edit {
-            ev.sheet = None;
-        }
-        self.edit_render();
+        self.sheet_show(None);
     }
 
-    /// After undo: a form of a widget that is gone closes.
+    // ---------- The new widget before "Add" ----------
+
+    /// Takes the new widget out of the grid again, with everything done to it.
+    fn draft_take(&mut self) -> Option<Draft> {
+        self.sheet_drop_focus();
+        let ev = self.edit.as_mut()?;
+        let d = ev.draft.take()?;
+        ev.ed_mut().undo_to(d.steps);
+        ev.sheet = None;
+        self.edit_apply();
+        Some(d)
+    }
+
+    /// "Discard", or × on the new widget.
+    pub(super) fn draft_discard(&mut self) {
+        self.draft_take();
+    }
+
+    /// "Back": choose another type, for the place the new widget had.
+    pub(super) fn draft_back(&mut self) {
+        let now = self.edit.as_ref().and_then(|ev| {
+            let d = ev.draft?;
+            ev.ed().state().places.get(d.i).copied().flatten()
+        });
+        if let Some(d) = self.draft_take() {
+            let moved = now.filter(|p| *p != d.first).map(|p| (p.col, p.row));
+            self.sheet_open_add(moved.or(d.cell));
+        }
+    }
+
+    /// "Add": the new widget stays, unless something is missing (the form says what).
+    fn draft_confirm(&mut self) {
+        let Some(ev) = &mut self.edit else {
+            return;
+        };
+        let Some(d) = ev.draft else {
+            return;
+        };
+        if ev.errors.get(d.i).is_some_and(Option::is_some) {
+            if let Some(s) = &mut ev.sheet {
+                s.scroll = 0.0;
+            }
+            return;
+        }
+        ev.ed_mut().squash(d.steps);
+        ev.draft = None;
+        self.sheet_show(None);
+    }
+
+    /// A form of a widget that is gone (undo, ×) closes.
     pub(super) fn sheet_check(&mut self) {
         let gone = self.edit.as_ref().is_some_and(|ev| match ev.sheet {
             Some(Sheet {
@@ -295,9 +384,7 @@ impl Overlay {
             _ => false,
         });
         if gone {
-            if let Some(ev) = &mut self.edit {
-                ev.sheet = None;
-            }
+            self.sheet_show(None);
         }
     }
 
@@ -338,7 +425,11 @@ impl Overlay {
         let Some(mut t) = ev.table(i) else {
             return;
         };
+        let before = t.clone();
         f(&mut t);
+        if t == before {
+            return; // e.g. a text field that was only looked at
+        }
         if ev.ed_mut().set_data(i, t) {
             self.edit_apply();
         }
@@ -363,8 +454,26 @@ impl Overlay {
         }
         match f.ed.key(key, ctrl) {
             Action::Done => self.sheet_commit(),
-            Action::None | Action::Paste => return,
+            Action::Paste => {
+                self.field_paste();
+                return;
+            }
+            Action::None => return,
             Action::Changed => {}
+        }
+        self.edit_render();
+    }
+
+    /// Text from the clipboard for the field being typed into. Commands keep their lines,
+    /// which mean something to `sh`; other fields have only one.
+    pub(super) fn sheet_paste(&mut self, text: &str) {
+        let Some(f) = self.sheet_mut().and_then(|s| s.focus.as_mut()) else {
+            return;
+        };
+        if f.r.field.kind == FieldKind::Command {
+            f.ed.insert(text.trim());
+        } else {
+            f.ed.insert(&one_line(text));
         }
         self.edit_render();
     }
@@ -512,14 +621,20 @@ impl Overlay {
             h: row,
         };
         let close_w = (fs * 4.0).max(row * 1.6);
+        let draft = ev.draft.is_some();
         let title = match sheet.kind {
             SheetKind::Add { .. } => "Add widget".to_string(),
             SheetKind::Form { i } => {
                 let t = ev.table(i).unwrap_or_default();
                 let ty = form::info(form::type_of(&t)).map_or("Widget", |t| t.title);
+                let ty = if draft {
+                    format!("New: {ty}")
+                } else {
+                    ty.to_string()
+                };
                 match t.get("label").and_then(|v| v.as_str()) {
-                    Some(l) if !l.is_empty() && l != ty => format!("{ty} · {l}"),
-                    _ => ty.to_string(),
+                    Some(l) if !l.is_empty() && !ty.ends_with(l) => format!("{ty} · {l}"),
+                    _ => ty,
                 }
             }
         };
@@ -539,43 +654,42 @@ impl Overlay {
                     ..header
                 },
                 k::BUTTON,
-                "Close",
+                if draft { "‹ Back" } else { "Close" },
             )
-            .act(Act::Close),
+            .act(if draft { Act::Back } else { Act::Close }),
         );
         let mut bottom = r.y + r.h - p;
         if let SheetKind::Form { i } = sheet.kind {
             let t = ev.table(i).unwrap_or_default();
             let y = bottom - row;
-            let w = (header.w - gap) / 2.0;
-            fixed.push(
-                elem(
-                    Rect {
-                        x: header.x,
-                        y,
-                        w,
-                        h: row,
-                    },
-                    k::BUTTON,
-                    "▶ Test",
-                )
-                .act(Act::Test)
-                .enabled(form::test_command(&t).is_some()),
-            );
-            fixed.push(
-                elem(
-                    Rect {
-                        x: header.x + w + gap,
-                        y,
-                        w,
-                        h: row,
-                    },
-                    k::BUTTON,
-                    "Text editor",
-                )
-                .act(Act::TextEditor)
-                .enabled(self.watched.path.is_some()),
-            );
+            let testable = form::test_command(&t).is_some();
+            let test = ("▶ Test", Act::Test, testable, false);
+            let buttons = if draft {
+                vec![
+                    ("Discard", Act::Discard, true, false),
+                    test,
+                    ("Add", Act::Confirm, true, true),
+                ]
+            } else {
+                let file = self.watched.path.is_some();
+                vec![test, ("Text editor", Act::TextEditor, file, false)]
+            };
+            let n = buttons.len() as f32;
+            let w = (header.w - gap * (n - 1.0)) / n;
+            for (k, (text, act, enabled, primary)) in buttons.into_iter().enumerate() {
+                let r = Rect {
+                    x: header.x + k as f32 * (w + gap),
+                    y,
+                    w,
+                    h: row,
+                };
+                fixed.push(
+                    elem(r, k::BUTTON, text)
+                        .act(act)
+                        .enabled(enabled)
+                        .on(primary),
+                );
+            }
             bottom = y - gap;
         }
         let content = Rect {
@@ -615,10 +729,16 @@ impl Overlay {
             ));
         };
         match sheet.kind {
-            SheetKind::Add { .. } => {
+            SheetKind::Add { cell } => {
                 if let Some(n) = &sheet.note {
                     note(&mut flow, k::ERROR, n);
                 }
+                let place = match cell {
+                    Some(_) => "For the marked cell. Tap another empty cell to put it there.",
+                    None => "For the first free place. Tap an empty cell to choose another.",
+                };
+                note(&mut flow, k::HINT, place);
+                let top = flow.y;
                 let cols = if content.w > fs * 22.0 { 4 } else { 3 };
                 let tw = (content.w - gap * (cols as f32 - 1.0)) / cols as f32;
                 let th = row * 1.5;
@@ -628,7 +748,7 @@ impl Overlay {
                         elem(
                             Rect {
                                 x: c as f32 * (tw + gap),
-                                y: rr as f32 * (th + gap),
+                                y: top + rr as f32 * (th + gap),
                                 w: tw,
                                 h: th,
                             },
@@ -640,7 +760,7 @@ impl Overlay {
                     );
                 }
                 let rows = form::TYPES.len().div_ceil(cols) as f32;
-                flow.y = rows * (th + gap) + gap;
+                flow.y = top + rows * (th + gap) + gap;
                 let y = flow.row(small * 1.6);
                 flow.out.push(elem(
                     Rect {
@@ -664,6 +784,11 @@ impl Overlay {
             SheetKind::Form { i } => {
                 let t = ev.table(i).unwrap_or_default();
                 let info = form::info(form::type_of(&t));
+                if draft {
+                    let text = "Not added yet. Drag it in the grid or tap an empty cell to place \
+                                it, then tap Add.";
+                    note(&mut flow, k::NOTE, text);
+                }
                 if let Some(e) = ev.errors.get(i).cloned().flatten() {
                     note(&mut flow, k::ERROR, &format!("⚠ {e}"));
                 }
@@ -1139,6 +1264,9 @@ impl Overlay {
     fn sheet_act(&mut self, act: Act) {
         match act {
             Act::Close => self.sheet_close(),
+            Act::Back => self.draft_back(),
+            Act::Discard => self.draft_discard(),
+            Act::Confirm => self.draft_confirm(),
             Act::Type(n) => {
                 if let Some(new) = form::new_widget(form::TYPES[n].name) {
                     self.sheet_add(new);
@@ -1229,8 +1357,8 @@ impl Overlay {
         }
     }
 
-    /// Puts a new widget into the grid (at the tapped cell or the first free place) and
-    /// opens its properties.
+    /// Shows a new widget in the grid (at the tapped cell or the first free place) and
+    /// opens its properties. It stays a draft until "Add" there.
     fn sheet_add(&mut self, (table, size): (Table, (u32, u32))) {
         let Some(ev) = &mut self.edit else {
             return;
@@ -1239,10 +1367,18 @@ impl Overlay {
             Some(SheetKind::Add { cell }) => cell,
             _ => None,
         };
+        let steps = ev.ed().steps();
         let place = ev.ed().free_place(cell, size);
-        let added = place.and_then(|p| ev.ed_mut().add(p, table));
+        let added = place.and_then(|p| Some((ev.ed_mut().add(p, table)?, p)));
         match added {
-            Some(i) => {
+            Some((i, first)) => {
+                ev.draft = Some(Draft {
+                    i,
+                    steps,
+                    cell,
+                    first,
+                    size,
+                });
                 self.edit_apply();
                 self.sheet_open_form(i);
             }
@@ -1259,14 +1395,19 @@ impl Overlay {
 
     // ---------- Drawing ----------
 
-    pub(super) fn sheet_render(&self) {
+    pub(super) fn sheet_render(&mut self) {
         let built = self.sheet_build();
         self.set("edit-sheet-on", Value::Bool(built.is_some()));
         let Some(b) = built else {
             return;
         };
+        // The content may have become shorter (an entry removed, undo).
+        let max = (b.height - b.content.h).max(0.0);
+        let scroll = self.sheet_mut().map_or(0.0, |s| {
+            s.scroll = s.scroll.min(max);
+            s.scroll
+        });
         let sheet = self.sheet_rect();
-        let scroll = self.sheet().map_or(0.0, |s| s.scroll);
         let pressed = self
             .sheet()
             .and_then(|s| s.touch.as_ref())

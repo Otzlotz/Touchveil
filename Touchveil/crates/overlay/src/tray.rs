@@ -6,7 +6,7 @@
 //! bar goes away in the middle of it), that thread tries again.
 
 use crate::app::View;
-use crate::open_config;
+use crate::open_config::{self, What};
 use crate::Msg;
 use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
@@ -25,7 +25,7 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 pub struct Waiting {
     /// What it waits for.
     pub reason: String,
-    /// `[apps] terminal` and `prefix`, for "Edit config".
+    /// `[apps] terminal` and `prefix`, for "Edit config" and "Show log".
     pub terminal: String,
     pub prefix: String,
 }
@@ -38,8 +38,6 @@ pub struct Tray {
     pub waiting: Option<Waiting>,
     /// Connected to the daemon.
     pub connected: bool,
-    /// A monitor to mirror is configured.
-    pub mirror: bool,
     /// "Open streams" is in the menu ([streams] tray).
     pub streams: bool,
     /// "Open touch apps" is in the menu ([streams] touchapps_tray and app_mode).
@@ -79,7 +77,6 @@ impl Tray {
             config,
             waiting: None,
             connected: false,
-            mirror: false,
             streams: false,
             touchapps: false,
             volume: false,
@@ -139,6 +136,16 @@ impl Tray {
 /// Nobody owns the bar's name.
 fn is_unknown(e: &zbus::fdo::Error) -> bool {
     matches!(e, zbus::fdo::Error::ServiceUnknown(_))
+}
+
+impl Waiting {
+    /// How to start an editor.
+    fn settings(&self) -> open_config::Settings {
+        open_config::Settings {
+            terminal: self.terminal.clone(),
+            prefix: self.prefix.clone(),
+        }
+    }
 }
 
 impl ksni::Tray for Tray {
@@ -234,7 +241,8 @@ impl ksni::Tray for Tray {
             .into(),
             StandardItem {
                 label: "Open mirror".into(),
-                enabled: self.connected && self.mirror,
+                // Without a monitor to mirror, the overlay asks for one.
+                enabled: self.connected,
                 activate: Box::new(|t: &mut Self| {
                     let _ = t.tx.send(Msg::Tray(View::Mirror));
                 }),
@@ -317,11 +325,7 @@ impl ksni::Tray for Tray {
                 activate: Box::new(|t: &mut Self| match (&t.waiting, &t.config) {
                     // The event loop does not run yet, and the config may be what is wrong.
                     (Some(w), Some(path)) => {
-                        let settings = open_config::Settings {
-                            terminal: w.terminal.clone(),
-                            prefix: w.prefix.clone(),
-                        };
-                        open_config::open(path.clone(), settings, |res| {
+                        open_config::open(What::Config, path.clone(), w.settings(), |res| {
                             if let Err(e) = res {
                                 open_config::notify("Touchveil", &e);
                             }
@@ -329,6 +333,18 @@ impl ksni::Tray for Tray {
                     }
                     _ => {
                         let _ = t.tx.send(Msg::OpenConfig);
+                    }
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Show log".into(),
+                activate: Box::new(|t: &mut Self| match &t.waiting {
+                    // The event loop does not run yet.
+                    Some(w) => open_config::show_log(w.settings()),
+                    None => {
+                        let _ = t.tx.send(Msg::ShowLog);
                     }
                 }),
                 ..Default::default()

@@ -1,5 +1,5 @@
-//! "Edit config" in the tray: opens config.toml in the user's editor, whatever editor
-//! that is and however the overlay was started.
+//! "Edit config" and "Show log" in the tray: open config.toml or the log in the user's
+//! editor, whatever editor that is and however the overlay was started.
 //!
 //! `xdg-open` alone is not enough: it starts a terminal editor without a terminal (or in
 //! the one the overlay was started from, unseen) and reports success, and an editor that
@@ -10,8 +10,10 @@
 
 use crate::apps::{self, App, Env, Launch};
 use crate::exec::{self, sh};
+use crate::log;
 use crate::workspaces::hyprctl::{self, Window};
 use std::collections::HashMap;
+use std::fmt::Display;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -39,20 +41,21 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// A second click this soon is a double click and needs no answer.
 const DOUBLE_CLICK: Duration = Duration::from_secs(1);
 
-/// Since when an editor is starting. One at a time: a second click does not start another.
-static OPENING: Mutex<Option<Instant>> = Mutex::new(None);
+/// Since when an editor is starting, and with which file. One at a time: a second click
+/// does not start another.
+static OPENING: Mutex<Option<(Instant, PathBuf)>> = Mutex::new(None);
 
 /// Ends [`OPENING`], also if the thread panics.
 struct Opening;
 
 impl Opening {
-    /// `Err`: one is starting already, for this long.
-    fn begin() -> Result<Self, Duration> {
+    /// `Err`: one is starting already, for this long and with this file.
+    fn begin(path: &Path) -> Result<Self, (Duration, PathBuf)> {
         let mut since = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = *since {
-            return Err(t.elapsed());
+        if let Some((t, path)) = &*since {
+            return Err((t.elapsed(), path.clone()));
         }
-        *since = Some(Instant::now());
+        *since = Some((Instant::now(), path.to_path_buf()));
         Ok(Self)
     }
 }
@@ -84,6 +87,31 @@ enum Starter {
     Ended,
 }
 
+/// What is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Config,
+    Log,
+}
+
+impl What {
+    /// The tray's entry, in front of messages.
+    fn entry(self) -> &'static str {
+        match self {
+            What::Config => "Edit config",
+            What::Log => "Show log",
+        }
+    }
+
+    /// Many editors only register for plain text.
+    fn mimes(self) -> [&'static str; 2] {
+        match self {
+            What::Config => ["application/toml", "text/plain"],
+            What::Log => ["text/x-log", "text/plain"],
+        }
+    }
+}
+
 /// What `[apps]` says about starting programs.
 pub struct Settings {
     pub terminal: String,
@@ -92,13 +120,14 @@ pub struct Settings {
 
 /// Opens `path` in its own thread; `done` gets an error if not even its folder opened.
 pub fn open(
+    what: What,
     path: PathBuf,
     settings: Settings,
     done: impl FnOnce(Result<(), String>) + Send + 'static,
 ) {
-    let opening = match Opening::begin() {
+    let opening = match Opening::begin(&path) {
         Ok(o) => o,
-        Err(since) => {
+        Err((since, path)) => {
             if since >= DOUBLE_CLICK {
                 std::thread::spawn(move || {
                     notify(
@@ -113,13 +142,29 @@ pub fn open(
     std::thread::spawn(move || {
         // config.toml may have been found in the working directory.
         let path = std::path::absolute(&path).unwrap_or(path);
-        let res = Opener::new(settings).open(&path);
+        let res = Opener::new(what, settings).open(&path);
         drop(opening);
         done(res);
     });
 }
 
+/// Collects the log and opens it, both in its own thread. A notification says if that fails.
+pub fn show_log(settings: Settings) {
+    std::thread::spawn(move || {
+        let failed = |e: String| notify("Touchveil", &e);
+        match log::collect() {
+            Ok(path) => open(What::Log, path, settings, move |res| {
+                if let Err(e) = res {
+                    failed(e);
+                }
+            }),
+            Err(e) => failed(e),
+        }
+    });
+}
+
 struct Opener {
+    what: What,
     settings: Settings,
     dirs: Vec<PathBuf>,
     env: Env,
@@ -128,8 +173,9 @@ struct Opener {
 }
 
 impl Opener {
-    fn new(settings: Settings) -> Self {
+    fn new(what: What, settings: Settings) -> Self {
         Self {
+            what,
             settings,
             dirs: apps::app_dirs(),
             env: Env::from_process(),
@@ -139,8 +185,7 @@ impl Opener {
 
     fn open(&self, path: &Path) -> Result<(), String> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        // Many editors only register for plain text.
-        if self.open_default(&["application/toml", "text/plain"], path, &name) {
+        if self.open_default(&self.what.mimes(), path, &name) {
             return Ok(());
         }
         if let Some(cmd) = self.env_editor(path) {
@@ -149,7 +194,7 @@ impl Opener {
             }
         }
         let text = format!("No editor opened {}.", path.display());
-        eprintln!("Edit config: {text}");
+        self.say(&text);
         if self.show_folder(path) {
             notify(&text, "Its folder is shown in the file manager instead.");
             return Ok(());
@@ -173,7 +218,7 @@ impl Opener {
                 }
                 tried.push(id.to_string());
                 let Some(app) = apps::opener(id, &self.dirs, &self.env, target) else {
-                    eprintln!("Edit config: the default app {id} is not installed.");
+                    self.say(format_args!("the default app {id} is not installed."));
                     continue;
                 };
                 let cmd = self.launch().command(&app);
@@ -183,6 +228,10 @@ impl Opener {
             }
         }
         false
+    }
+
+    fn say(&self, text: impl Display) {
+        eprintln!("{}: {text}", self.what.entry());
     }
 
     fn launch(&self) -> Launch<'_> {
@@ -206,7 +255,7 @@ impl Opener {
     /// Runs `cmd`, which opens `target`, and waits for its window (`title` is part of the
     /// title it should get).
     fn start(&self, cmd: &str, target: &Path, title: &str, app: Option<&App>) -> Started {
-        eprintln!("Edit config: {cmd}");
+        self.say(cmd);
         let before = self.windows();
         let mut c = sh(cmd);
         c.stdout(std::process::Stdio::null());
@@ -214,7 +263,7 @@ impl Opener {
         let mut child = match c.spawn() {
             Ok(child) => child,
             Err(e) => {
-                eprintln!("Edit config: {e}");
+                self.say(e);
                 return Started::Failed;
             }
         };
@@ -235,9 +284,7 @@ impl Opener {
     /// The windows, if Hyprland can tell.
     fn windows(&self) -> Option<Vec<Window>> {
         let sock = self.hypr.as_ref()?;
-        hyprctl::windows(sock)
-            .map_err(|e| eprintln!("Edit config: {e}"))
-            .ok()
+        hyprctl::windows(sock).map_err(|e| self.say(e)).ok()
     }
 
     /// Waits until a new window is there, or brings the one that took the file to the
@@ -259,7 +306,7 @@ impl Opener {
             if !ended {
                 match child.as_mut().map(|c| c.try_wait()) {
                     Some(Ok(Some(status))) if !status.success() => {
-                        eprintln!("Edit config: ended with {status}");
+                        self.say(format_args!("ended with {status}"));
                         return Started::Failed;
                     }
                     Some(Ok(None)) => {}
@@ -297,7 +344,7 @@ impl Opener {
                 }
             }
             if waited >= limit {
-                eprintln!("Edit config: no window showed up.");
+                self.say("no window showed up.");
                 return if ended {
                     Started::Failed
                 } else {
@@ -318,7 +365,7 @@ impl Opener {
             return;
         };
         if let Err(e) = hyprctl::focus(sock, &w.address, None) {
-            eprintln!("Edit config: focusing \"{}\": {e}", w.title);
+            self.say(format_args!("focusing \"{}\": {e}", w.title));
         }
     }
 
@@ -335,7 +382,7 @@ impl Opener {
                 return true
             }
             Ok(()) => {}
-            Err(e) => eprintln!("Edit config: org.freedesktop.FileManager1: {e}"),
+            Err(e) => self.say(format_args!("org.freedesktop.FileManager1: {e}")),
         }
         self.open_default(&["inode/directory"], dir, &title)
     }
@@ -476,16 +523,17 @@ mod tests {
 
     #[test]
     fn one_editor_at_a_time() {
-        let first = Opening::begin().ok().unwrap();
-        assert!(Opening::begin().is_err());
+        let file = Path::new("config.toml");
+        let first = Opening::begin(file).ok().unwrap();
+        assert!(Opening::begin(file).is_err());
         drop(first);
         // A thread that panics does not block "Edit config" for good.
         let _ = std::thread::spawn(|| {
-            let _opening = Opening::begin().ok().unwrap();
+            let _opening = Opening::begin(file).ok().unwrap();
             panic!("on purpose");
         })
         .join();
-        assert!(Opening::begin().is_ok());
+        assert!(Opening::begin(file).is_ok());
     }
 
     #[test]

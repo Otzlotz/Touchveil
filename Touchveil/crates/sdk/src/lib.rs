@@ -46,9 +46,8 @@
 //! Touchveil's touch protocol version 3 (see Touchveil's DEV.md, "Touch apps").
 //!
 //! A program that draws with the GPU (a game, OpenGL or Vulkan) can skip the copy over
-//! the CPU: a surface opened with [`Options::gpu`] hands out [`GpuBuffer`]s, linear
-//! RGBA DMA-BUFs, to render into ([`Surface::acquire_buffer`],
-//! [`Surface::submit_buffer`]).
+//! the CPU: a surface opened with [`Options::gpu`] hands out [`GpuBuffer`]s, RGBA
+//! DMA-BUFs, to render into ([`Surface::acquire_buffer`], [`Surface::submit_buffer`]).
 //!
 //! For C, C++, C#, Java and others there is a C interface: `include/touchveil.h` and
 //! `libtouchveil.so` / `libtouchveil.a`.
@@ -56,6 +55,7 @@
 mod ffi;
 mod gpu;
 mod pw;
+mod readback;
 mod touch;
 
 use std::fmt;
@@ -240,8 +240,9 @@ impl Options {
 
 /// A GPU buffer of a GPU surface to render the next frame into: `width` × `height`
 /// pixels, DRM format `fourcc` (`DRM_FORMAT_ABGR8888`: R, G, B, A bytes, OpenGL's
-/// `GL_RGBA8`), linear (`modifier` 0), one plane at `offset` with rows `stride` bytes
-/// apart. Row 0 is the top of the picture.
+/// `GL_RGBA8`), one plane at `offset` with rows `stride` bytes apart. Row 0 is the top of
+/// the picture. The layout is `modifier`: linear (0) where the GPU can render into that,
+/// else the driver's own (NVIDIA), so always pass it on when importing.
 ///
 /// Import it once per `id` (e.g. with `EGL_EXT_image_dma_buf_import` as the color
 /// attachment of a framebuffer) and keep it: a surface has the same few buffers for its

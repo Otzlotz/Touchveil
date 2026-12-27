@@ -50,11 +50,11 @@ fn daemon_cfg(cfg: Config, rotate: u16) -> (Router<Recorder>, UnixStream) {
     let (a, b) = UnixStream::pair().unwrap();
     a.set_nonblocking(true).unwrap();
     b.set_nonblocking(true).unwrap();
-    let make = cfg
-        .mirror
-        .output
-        .as_ref()
-        .map(|_| Box::new(|_: &str| Ok(Recorder::default())) as MakeMirror<Recorder>);
+    // "BAD-1" stands for a monitor whose device cannot be created.
+    let make: MakeMirror<Recorder> = Box::new(|output| match output {
+        "BAD-1" => Err(io::Error::other("no uinput")),
+        _ => Ok(Recorder::default()),
+    });
     let mut d = Router::new(
         cfg,
         geo,
@@ -62,7 +62,7 @@ fn daemon_cfg(cfg: Config, rotate: u16) -> (Router<Recorder>, UnixStream) {
         MirrorDevices::new(make),
         10,
         0,
-        None,
+        Link::default(),
     );
     d.set_client(a);
     (d, b)
@@ -788,18 +788,61 @@ fn each_monitor_has_its_own_mirror_device() {
 }
 
 #[test]
-fn without_a_mirror_no_device_is_created() {
+fn without_a_configured_mirror_the_shown_monitor_gets_a_device() {
     let (mut d, mut c) = daemon();
+    assert!(d.mirrors.devs.is_empty());
+    // E.g. a workspace that was moved to a monitor in the overview.
     d.open_overlay(Target::Panel);
     c.write_all(MAP.as_bytes()).unwrap();
     d.read_client();
     down(&mut d, 0, 5, 500, 500);
     syn(&mut d);
-    assert!(d.mirrors.devs.is_empty());
-    assert!(
-        received(&mut c).contains("down 0 "),
-        "the finger stays in the overlay"
-    );
+    d.check_timeouts(Instant::now() + Duration::from_secs(1))
+        .unwrap();
+    assert!(mdev(&d).has(EventType::KEY, BTN_TOUCH, 1));
+    let sent = received(&mut c);
+    assert!(!sent.contains("down 0 ") && !sent.contains("mirror-touch"));
+}
+
+#[test]
+fn overlay_hears_when_touches_cannot_reach_the_monitor() {
+    let (mut d, mut c) = daemon();
+    d.open_overlay(Target::Panel);
+    let map = MAP.replace("DP-1", "BAD-1");
+    // Said once, not with every move of the picture.
+    for _ in 0..3 {
+        c.write_all(map.as_bytes()).unwrap();
+        d.read_client();
+    }
+    down(&mut d, 0, 5, 500, 500);
+    syn(&mut d);
+    let sent = received(&mut c);
+    assert_eq!(sent.matches("mirror-touch off").count(), 1, "{sent}");
+    assert!(sent.contains("down 0 "), "the finger stays in the overlay");
+}
+
+#[test]
+fn reload_turns_the_mirror_gesture_on() {
+    let (mut d, mut c) = daemon();
+    assert!(!d.wants_config());
+    let mut cfg = Config::default();
+    cfg.mirror.output = Some("DP-1".into());
+
+    // Not while a finger may be starting a gesture.
+    down(&mut d, 0, 1, 990, 400);
+    syn(&mut d);
+    c.write_all(b"reload\n").unwrap();
+    d.read_client();
+    assert!(!d.wants_config());
+    up(&mut d, 0);
+    syn(&mut d);
+    assert!(d.wants_config());
+    assert!(!d.wants_config(), "only once");
+
+    d.set_config(cfg);
+    assert_eq!(d.mirrors.devs.len(), 1);
+    swipe(&mut d, (10, 400), (500, 400));
+    assert!(received(&mut c).contains("mirror-progress"));
 }
 
 #[test]
@@ -1029,4 +1072,36 @@ fn custom_edge_gesture_fires_and_repeats() {
     assert!(!msgs.contains("open"), "{msgs}");
     assert_eq!(d.mode, Mode::Normal);
     assert!(d.vdev.0.is_empty());
+}
+
+#[test]
+fn a_dropped_touchscreen_puts_the_half_open_panel_back() {
+    let (mut d, mut c) = daemon();
+    down(&mut d, 0, 1, 990, 400);
+    down(&mut d, 1, 2, 985, 600);
+    syn(&mut d);
+    for slot in 0..2 {
+        abs(&mut d, SLOT, slot);
+        abs(&mut d, POS_X, 800);
+    }
+    syn(&mut d);
+    assert_eq!(d.mode, Mode::Dragging);
+    received(&mut c);
+    d.reset(); // unplugged, or SYN_DROPPED
+    let got = received(&mut c);
+    assert!(got.contains("progress 0.000\n"), "{got}");
+    assert!(got.contains("hint off\n"), "{got}");
+    assert_eq!(d.mode, Mode::Normal);
+}
+
+#[test]
+fn gestures_outlive_the_touchscreen() {
+    let (mut d, mut c) = daemon();
+    set_gestures(&mut d, &mut c, &["swipe,3,left,right,0.1500,500,0.0000"]);
+    let shapes = d.gestures.shapes.len();
+    assert!(shapes > 0);
+    d.reset();
+    let link = d.into_link();
+    assert!(link.client.is_some());
+    assert_eq!(link.gestures.shapes.len(), shapes);
 }

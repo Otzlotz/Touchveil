@@ -1,8 +1,8 @@
 //! The layout editor in the panel (✎ in the header): drag widgets to move them, the
 //! handle in a tile's corner to resize it, × to delete it, the handle at the panel's
 //! inner edge to change its size, ▦ for the grid, + Widget or a tap on an empty cell for a
-//! new widget, a tap on a widget for its properties (`editor_sheet.rs`). Nothing is
-//! written before "Done";
+//! new widget, a tap on a widget for its properties (`editor_sheet.rs`). A new widget is a
+//! draft until "Add" in its properties. Nothing is written before "Done";
 //! "Cancel" (or closing the overlay) throws the changes away. The rules live in
 //! `crate::editor`, saving in `config::save_layout`.
 
@@ -50,7 +50,7 @@ pub(super) enum EditHit {
     Cell(u32, u32),
     /// The sheet (new widget, properties).
     Sheet,
-    /// Next to the open sheet: a tap closes it.
+    /// Next to the panel and the open sheet: a tap closes the sheet.
     SheetOutside,
     /// Anything else (absorbs the touch).
     Nothing,
@@ -94,8 +94,24 @@ pub(super) struct EditView {
     start: State,
     /// Why a changed or new widget cannot be used (same order as the widgets).
     pub(super) errors: Vec<Option<String>>,
-    /// The sheet over the grid, if open.
+    /// The sheet next to the grid, if open.
     pub(super) sheet: Option<super::editor_sheet::Sheet>,
+    /// The new widget that is not confirmed yet; its properties are open.
+    pub(super) draft: Option<Draft>,
+}
+
+/// A new widget before "Add". It lies in the grid like the others, so that it can be seen,
+/// moved and resized; everything done to it is taken back or becomes one undo step.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Draft {
+    pub(super) i: usize,
+    /// Undo steps before it.
+    pub(super) steps: usize,
+    /// The cell it was wanted at, and where it went first.
+    pub(super) cell: Option<(u32, u32)>,
+    pub(super) first: Place,
+    /// Its size where there is room.
+    pub(super) size: (u32, u32),
 }
 
 impl EditView {
@@ -210,6 +226,13 @@ impl Overlay {
                 return;
             }
         }
+        if !crate::config::layout_editable(&base) {
+            self.warn(
+                EDIT_WARNING,
+                "Write the widgets as [[widget]] tables to edit the layout here.",
+            );
+            return;
+        }
         self.unwarn(EDIT_WARNING);
         self.release_all();
         self.disarm_all();
@@ -237,6 +260,7 @@ impl Overlay {
             tables,
             start: state.clone(),
             sheet: None,
+            draft: None,
             ed: Editor::new(state),
             base,
             orig: self.cfg.clone(),
@@ -261,13 +285,48 @@ impl Overlay {
         });
         match bad {
             Some(i) => self.sheet_open_form(i),
-            None => self.edit_end(true),
+            None => {
+                self.edit_end(true);
+                self.edit_left();
+            }
         }
     }
 
-    /// Leaves the editor; `save`: write the changes first ("Done").
+    /// The editor was left by its own buttons: a touch app that wanted to be shown
+    /// meanwhile asks now.
+    fn edit_left(&mut self) {
+        if !self.editing() {
+            self.tapp_next();
+        }
+    }
+
+    /// Writes the changes into the config file. Returns whether there were any.
+    fn edit_save(&self) -> Result<bool, String> {
+        let (Some(ev), Some(path)) = (&self.edit, &self.watched.path) else {
+            return Ok(false);
+        };
+        if !ev.ed.changed() {
+            return Ok(false);
+        }
+        crate::config::save_layout(path, &ev.base, &ev.start, ev.ed.state()).map(|()| true)
+    }
+
+    /// Leaves the editor; `save`: write the changes first ("Done"). If that fails, the
+    /// editor stays open with them.
     pub(super) fn edit_end(&mut self, save: bool) {
         self.sheet_commit();
+        let saved = match if save { self.edit_save() } else { Ok(false) } {
+            Ok(saved) => saved,
+            Err(e) => {
+                eprintln!("Saving the layout: {e}");
+                self.warn(
+                    EDIT_WARNING,
+                    &format!("Layout not saved: {e}\nCancel leaves the editor without saving."),
+                );
+                self.edit_render();
+                return;
+            }
+        };
         self.pad_keyboard(false);
         let Some(ev) = self.edit.take() else {
             return;
@@ -277,34 +336,25 @@ impl Overlay {
         self.set("edit-ghost-on", Value::Bool(false));
         self.set("edit-size-on", Value::Bool(false));
         self.set("edit-sheet-on", Value::Bool(false));
-        let state = ev.ed.state().clone();
+        let state = ev.ed.state();
         let widgets_changed =
             state.places.len() != ev.start.places.len() || state.data.iter().any(Option::is_some);
-        let mut saved = false;
-        if save && ev.ed.changed() {
-            if let Some(path) = self.watched.path.clone() {
-                match crate::config::save_layout(&path, &ev.base, &ev.start, &state) {
-                    Ok(()) => saved = true,
-                    Err(e) => {
-                        eprintln!("Saving the layout: {e}");
-                        self.warn(EDIT_WARNING, &format!("Layout not saved: {e}"));
-                    }
-                }
-            }
-        }
-        if saved {
-            self.cfg = ev.orig;
-            self.unwarn(EDIT_WARNING);
-            self.unwarn(CONFIG_WARNING);
-            self.reload();
-        } else if widgets_changed {
+        // First back to the config from before editing. Reloading alone is not enough: it
+        // does nothing when saving left the file as it was (a new widget deleted again),
+        // and the widgets' states would no longer match the config.
+        if widgets_changed {
             // Widgets came or changed: start them over from the old config.
             self.apply_config(ev.orig);
         } else {
-            // Back to the config as it was (and keep the widgets' states).
+            // Keep the widgets' states.
             self.cfg = ev.orig;
             self.size = (0.0, 0.0);
             self.relayout();
+        }
+        self.unwarn(EDIT_WARNING);
+        if saved {
+            self.unwarn(CONFIG_WARNING);
+            self.reload();
         }
         if self.open {
             for i in 0..self.states.len() {
@@ -407,6 +457,23 @@ impl Overlay {
         self.edit
             .as_ref()
             .is_some_and(|ev| ev.ed.state().places.get(i).is_some_and(|p| p.is_none()))
+    }
+
+    /// Widget `i` can be moved, resized and deleted: any while editing, only the draft
+    /// while there is one.
+    pub(super) fn edit_movable(&self, i: usize) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|ev| ev.draft.is_none_or(|d| d.i == i))
+    }
+
+    /// The toolbar button does something now. A new widget is confirmed or discarded first.
+    fn edit_enabled(ev: &EditView, b: Button) -> bool {
+        match b {
+            Button::Cancel => true,
+            Button::Undo => ev.ed.can_undo(),
+            _ => ev.draft.is_none(),
+        }
     }
 
     /// Where widget `i` is drawn while it is dragged (panel coordinates).
@@ -646,16 +713,18 @@ impl Overlay {
             return Target::Editor(EditHit::Button(*b));
         }
         if ev.sheet.is_some() {
-            return Target::Editor(if self.sheet_rect().contains(px, py) {
-                EditHit::Sheet
-            } else {
-                EditHit::SheetOutside
-            });
+            if self.sheet_rect().contains(px, py) {
+                return Target::Editor(EditHit::Sheet);
+            }
+            if !self.layout.panel.contains(x, y) {
+                return Target::Editor(EditHit::SheetOutside);
+            }
         }
         let shown = |i: &usize| !self.edit_hidden(*i);
+        let movable = |i: &usize| shown(i) && self.edit_movable(*i);
         let n = self.layout.widgets.len();
         // Corners first: they reach a little beyond the tile.
-        for i in (0..n).rev().filter(shown) {
+        for i in (0..n).rev().filter(movable) {
             let (del, size) = self.edit_corners(self.layout.widgets[i]);
             if del.contains(px, py) {
                 return Target::Editor(EditHit::Delete(i));
@@ -664,7 +733,8 @@ impl Overlay {
                 return Target::Editor(EditHit::Resize(i));
             }
         }
-        if self.edit_handle().1.contains(x, y) {
+        // The sheet lies where the handle would be dragged to.
+        if ev.sheet.is_none() && self.edit_handle().1.contains(x, y) {
             return Target::Editor(EditHit::PanelSize);
         }
         match (0..n)
@@ -672,6 +742,7 @@ impl Overlay {
             .filter(shown)
             .find(|&i| self.layout.widgets[i].contains(px, py))
         {
+            Some(i) if !self.edit_movable(i) => Target::Editor(EditHit::Nothing),
             Some(i) => Target::Editor(EditHit::Widget(i)),
             None => {
                 // An empty cell of the grid.
@@ -690,6 +761,10 @@ impl Overlay {
 
     pub(super) fn edit_down(&mut self, hit: EditHit, x: f32, y: f32) {
         let size = self.cfg.overlay.size;
+        if !matches!(hit, EditHit::Sheet | EditHit::Button(_) | EditHit::Nothing) {
+            // Typing ends with a touch of the grid.
+            self.sheet_commit();
+        }
         let Some(ev) = &mut self.edit else {
             return;
         };
@@ -810,10 +885,18 @@ impl Overlay {
                 ev.pressed = None;
             }
             EditHit::Delete(i) => {
-                if ev.deleting == Some(i) && corners.is_some_and(|r| r.contains(at.0, at.1)) {
-                    apply = ev.ed.delete(i);
-                }
+                let hit = ev.deleting == Some(i) && corners.is_some_and(|r| r.contains(at.0, at.1));
                 ev.deleting = None;
+                match ev.draft {
+                    Some(d) if hit && d.i == i => {
+                        self.draft_discard();
+                        return;
+                    }
+                    // Another finger has started a new widget meanwhile.
+                    Some(_) => {}
+                    None if hit => apply = ev.ed.delete(i),
+                    None => {}
+                }
             }
             EditHit::Widget(i) | EditHit::Resize(i) => {
                 if let Some(Drag::Move { start, cur, .. } | Drag::Resize { start, cur, .. }) =
@@ -823,6 +906,10 @@ impl Overlay {
                     if moved {
                         if let Some(p) = ev.target(i, &layout) {
                             apply = ev.ed.put(i, p);
+                            if let (true, EditHit::Resize(_), Some(d)) = (apply, hit, &mut ev.draft)
+                            {
+                                d.size = (p.w, p.h);
+                            }
                         }
                     } else if hit == EditHit::Widget(i) {
                         // A tap: its properties.
@@ -845,11 +932,21 @@ impl Overlay {
                     .ed
                     .cell_at(at.0 - layout.area.x, at.1 - layout.area.y, stride);
                 if under == (c, r) {
-                    add = Some((c, r));
+                    match ev.draft {
+                        // The new widget moves there.
+                        Some(d) => {
+                            let place = ev.ed.shrunk(d.i, (c, r), d.size);
+                            apply = place.is_some_and(|p| ev.ed.put(d.i, p));
+                        }
+                        None => add = Some((c, r)),
+                    }
                 }
             }
             EditHit::SheetOutside => {
-                self.sheet_close();
+                // A new widget is not thrown away by a stray tap.
+                if ev.draft.is_none() {
+                    self.sheet_close();
+                }
                 return;
             }
             EditHit::Sheet => {
@@ -860,6 +957,7 @@ impl Overlay {
         }
         if apply {
             self.edit_apply();
+            self.sheet_check();
         }
         if let Some(b) = action {
             self.edit_button(b);
@@ -874,9 +972,21 @@ impl Overlay {
     }
 
     fn edit_button(&mut self, b: Button) {
+        if b == Button::Cancel {
+            // Text being typed is a change too, so it asks before throwing it away.
+            self.sheet_commit();
+        }
         let Some(ev) = &mut self.edit else {
             return;
         };
+        if !Self::edit_enabled(ev, b) {
+            return;
+        }
+        if b == Button::Undo && ev.draft.is_some_and(|d| ev.ed.steps() <= d.steps + 1) {
+            // Nothing done to the new widget yet: back to choosing one.
+            self.draft_back();
+            return;
+        }
         let (c, r) = (ev.ed.state().columns, ev.ed.state().rows);
         let changed = match b {
             Button::Cancel => {
@@ -884,6 +994,7 @@ impl Overlay {
                     ev.cancel_armed = true;
                 } else {
                     self.edit_end(false);
+                    self.edit_left();
                 }
                 return;
             }
@@ -938,7 +1049,7 @@ impl Overlay {
     // ---------- Drawing ----------
 
     /// Writes the editor's toolbar, grid, popup, ghost and handle into Slint.
-    pub(super) fn edit_render(&self) {
+    pub(super) fn edit_render(&mut self) {
         let Some(ev) = &self.edit else {
             return;
         };
@@ -1003,14 +1114,16 @@ impl Overlay {
         };
         let mut items = Vec::new();
         for (b, r) in self.edit_bar() {
-            items.push(match b {
-                Button::Cancel if ev.cancel_armed => button(b, r, "Discard?".into(), true, false),
-                Button::Cancel => button(b, r, "Cancel".into(), true, false),
-                Button::Undo => button(b, r, "↶".into(), ev.ed.can_undo(), false),
-                Button::Grid => button(b, r, format!("▦ {}×{}", s.columns, s.rows), true, false),
-                Button::Add => button(b, r, "+ Widget".into(), true, false),
-                _ => button(b, r, "Done".into(), true, true),
-            });
+            let text = match b {
+                Button::Cancel if ev.cancel_armed => "Discard?".into(),
+                Button::Cancel => "Cancel".into(),
+                Button::Undo => "↶".into(),
+                Button::Grid => format!("▦ {}×{}", s.columns, s.rows),
+                Button::Add => "+ Widget".into(),
+                _ => "Done".into(),
+            };
+            let enabled = Self::edit_enabled(ev, b);
+            items.push(button(b, r, text, enabled, b == Button::Done));
         }
         let (frame, menu, labels) = self.edit_menu();
         if ev.grid_menu {
@@ -1041,7 +1154,7 @@ impl Overlay {
             self.set(name, num(v));
         }
 
-        // Where the dragged widget would land.
+        // Where the dragged widget would land; else the widget or cell the sheet is about.
         let ghost = match ev.drag {
             Some(Drag::Move { i, start, cur } | Drag::Resize { i, start, cur })
                 if (cur.0 - start.0).hypot(cur.1 - start.1) >= TAP =>
@@ -1051,7 +1164,7 @@ impl Overlay {
                     (l.place(p.col, p.row, p.w, p.h), ok)
                 })
             }
-            _ => None,
+            _ => self.sheet_marks().map(|r| (r, true)),
         };
         self.set("edit-ghost-on", Value::Bool(ghost.is_some()));
         if let Some((r, ok)) = ghost {

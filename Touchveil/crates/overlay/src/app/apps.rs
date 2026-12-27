@@ -1663,7 +1663,16 @@ impl Overlay {
                 ed.cursor = ed.cursor.min(ed.text.len());
                 self.apps_layout();
             }
-            KeyAction::None | KeyAction::Paste => {}
+            KeyAction::Paste => self.field_paste(),
+            KeyAction::None => {}
+        }
+    }
+
+    /// Text from the clipboard for the folder's name.
+    pub(super) fn apps_paste(&mut self, text: &str) {
+        if let Some(ed) = &mut self.apps.rename {
+            ed.insert(&crate::scratchpad::clip::one_line(text));
+            self.apps_layout();
         }
     }
 

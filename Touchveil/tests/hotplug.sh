@@ -18,6 +18,7 @@ BIN=$(realpath "${1:-target/debug/touchveil-overlay}")
 WORK=$(mktemp -d)
 export XDG_RUNTIME_DIR="$WORK/run"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
+export XDG_STATE_HOME="$WORK/state"  # the log
 unset WAYLAND_DISPLAY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
 SOCK="$XDG_RUNTIME_DIR/touchveil.sock"
 OVERLAY_PID=""
@@ -136,5 +137,12 @@ expect "\"$FIRST\" does not exist.*Waiting until it is plugged in"
 tr '\0' ' ' < "/proc/$OVERLAY_PID/cmdline" | grep -q -- "--guessed-monitor $FIRST" \
     || fail "the guess was not kept as one"
 echo "ok: several monitors without a choice"
+
+# The restart goes on in the same log.
+LOG="$XDG_STATE_HOME/touchveil/overlay.log"
+for text in "Monitor: $FIRST" "\"$FIRST\" does not exist"; do
+    grep -q "$text" "$LOG" || fail "the log does not go on after a restart"
+done
+echo "ok: one log across the restart"
 
 echo "hotplug: all passed"

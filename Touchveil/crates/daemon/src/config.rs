@@ -173,38 +173,9 @@ impl Config {
         all
     }
 
-    pub fn load(path: Option<PathBuf>) -> Result<Self, String> {
-        let path = match path {
-            Some(p) => {
-                if !p.is_file() {
-                    return Err(format!("{}: file not found", p.display()));
-                }
-                Some(p)
-            }
-            None => touchveil_common::find_config(),
-        };
-
-        let mut cfg = match &path {
-            Some(p) => {
-                eprintln!("Config: {}", p.display());
-                let text =
-                    std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-                toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?
-            }
-            None => {
-                eprintln!(
-                    "No config.toml found (working directory: {}), searched in:",
-                    std::env::current_dir()
-                        .map(|d| d.display().to_string())
-                        .unwrap_or_default()
-                );
-                for p in touchveil_common::config_candidates() {
-                    eprintln!("  {}", p.display());
-                }
-                Config::default()
-            }
-        };
-
+    /// Reads the text of a config file and checks it.
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut cfg: Config = toml::from_str(text).map_err(|e| e.to_string())?;
         let g = &mut cfg.gesture;
         g.strip_width = g.strip_width.clamp(0.01, 0.25);
         g.travel = g.travel.clamp(0.05, 1.0);
@@ -289,6 +260,89 @@ impl Config {
     }
 }
 
+/// The config file and what was last read from it.
+pub struct ConfigFile {
+    /// From `--config`; otherwise the usual places are searched.
+    path: Option<PathBuf>,
+    /// Content that was last read, good or bad (`None`: there was no file).
+    text: Option<String>,
+    pub cfg: Config,
+}
+
+impl ConfigFile {
+    pub fn load(path: Option<PathBuf>) -> Result<Self, String> {
+        let mut file = Self {
+            path,
+            text: None,
+            cfg: Config::default(),
+        };
+        match file.find() {
+            Some(p) => {
+                if !p.is_file() {
+                    return Err(format!("{}: file not found", p.display()));
+                }
+                eprintln!("Config: {}", p.display());
+                let err = |e: String| format!("{}: {e}", p.display());
+                let text = std::fs::read_to_string(&p).map_err(|e| err(e.to_string()))?;
+                file.cfg = Config::parse(&text).map_err(err)?;
+                file.text = Some(text);
+            }
+            None => {
+                eprintln!(
+                    "No config.toml found (working directory: {}), searched in:",
+                    std::env::current_dir()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default()
+                );
+                for p in touchveil_common::config_candidates() {
+                    eprintln!("  {}", p.display());
+                }
+            }
+        }
+        Ok(file)
+    }
+
+    fn find(&self) -> Option<PathBuf> {
+        self.path.clone().or_else(touchveil_common::find_config)
+    }
+
+    /// Reads the file again if its content changed; returns whether `cfg` is new. `device`,
+    /// `socket` and `rotate` stay as they were at the start. With a mistake in the file (or
+    /// without the file) the previous settings stay.
+    pub fn refresh(&mut self) -> bool {
+        let Some(path) = self.find() else {
+            return false;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        if self.text.as_ref() == Some(&text) {
+            return false;
+        }
+        let res = Config::parse(&text);
+        self.text = Some(text);
+        match res {
+            Ok(new) => {
+                self.cfg = Config {
+                    device: self.cfg.device.take(),
+                    socket: self.cfg.socket.take(),
+                    rotate: self.cfg.rotate,
+                    ..new
+                };
+                eprintln!("Config read again: {}", path.display());
+                true
+            }
+            Err(e) => {
+                eprintln!(
+                    "{}: {e}; the previous settings stay active.",
+                    path.display()
+                );
+                false
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,5 +420,30 @@ mod tests {
         // A mirror widget with its own monitor is enough for the gesture.
         let cfg = parse("[[widget]]\ntype = \"mirror\"\noutput = \"DP-2\"\ncol = 1\nrow = 1\n");
         assert_eq!(cfg.mirror_gesture(), Some((Edge::Left, 2)));
+    }
+
+    #[test]
+    fn config_file_is_read_again() {
+        let path =
+            std::env::temp_dir().join(format!("touchveil-reload-{}.toml", std::process::id()));
+        std::fs::write(&path, "rotate = 90\n").unwrap();
+        let mut f = ConfigFile::load(Some(path.clone())).unwrap();
+        f.cfg.device = Some("--device".into());
+        assert!(!f.refresh(), "nothing changed");
+
+        std::fs::write(&path, "rotate = 180\n[mirror]\noutput = \"DP-1\"\n").unwrap();
+        assert!(f.refresh());
+        assert_eq!(f.cfg.mirror_gesture(), Some((Edge::Left, 2)));
+        // These need a restart.
+        assert_eq!(f.cfg.rotate, 90);
+        assert_eq!(f.cfg.device.as_deref(), Some("--device"));
+
+        // A mistake or a missing file changes nothing.
+        std::fs::write(&path, "[mirror\n").unwrap();
+        assert!(!f.refresh());
+        std::fs::remove_file(&path).unwrap();
+        assert!(!f.refresh());
+        assert_eq!(f.cfg.mirror_outputs(), ["DP-1"]);
+        assert!(ConfigFile::load(Some(path)).is_err());
     }
 }

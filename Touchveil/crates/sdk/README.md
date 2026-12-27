@@ -170,8 +170,10 @@ your button `id`, so you can offer buttons for the user to place.
 ## Frames from the GPU
 
 A game that draws its second view with OpenGL or Vulkan does not need to read it back:
-open the surface as a GPU surface and render straight into its buffers, linear RGBA
-DMA-BUFs (`DRM_FORMAT_ABGR8888`, modifier 0, row 0 at the top).
+open the surface as a GPU surface and render straight into its buffers, RGBA
+DMA-BUFs (`DRM_FORMAT_ABGR8888`, row 0 at the top). They are linear (modifier 0) where the
+GPU can render into that; NVIDIA's driver cannot, there they have a modifier of its own.
+Always pass the buffer's `modifier` on when importing it.
 
 ```c
 tv_surface *s = tv_open("My map", 640, 360, TV_GPU | TV_ASK);
@@ -194,7 +196,8 @@ the same 4 buffers for its whole life; `fd` belongs to the surface (do not close
 Needs a GPU with a DRM render node and libgbm (`TOUCHVEIL_RENDER_NODE=/dev/dri/renderD129`
 picks another GPU; render on the same one). Touchveil takes the buffers as they are with
 `[streams] dmabuf = true`; otherwise the SDK copies each frame into shared memory, which
-still works but costs a read over the CPU.
+still works but costs a read over the CPU (buffers that are not linear are read with
+OpenGL ES, this needs libEGL and libGLESv2).
 
 ## Events
 

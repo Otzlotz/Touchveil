@@ -55,6 +55,9 @@ pub enum ToOverlay {
     },
     /// Releases the virtual pointer's button.
     PointerUp,
+    /// Single touches on the shown mirror cannot reach its monitor: there is no mirror
+    /// device for it. Sent when the overlay shows that monitor.
+    MirrorNoTouch,
     /// Custom gesture `index` (of the last `ToDaemon::Gestures`) was recognized; `step`
     /// counts the repeats of one that fires again while it goes on (0 = first).
     Gesture {
@@ -79,6 +82,8 @@ pub enum ToDaemon {
     MirrorMap(Option<MirrorMap>),
     /// The custom gestures to recognize (replaces the ones sent before).
     Gestures(crate::gesture::Gestures),
+    /// The config file may have changed: read it again.
+    Reload,
 }
 
 /// Rectangles as x, y, width, height, all normalized (0..1).
@@ -166,6 +171,7 @@ impl fmt::Display for ToOverlay {
             ToOverlay::PointerDown { x, y } => write!(f, "pointer down {x:.5} {y:.5}"),
             ToOverlay::PointerMove { x, y } => write!(f, "pointer move {x:.5} {y:.5}"),
             ToOverlay::PointerUp => f.write_str("pointer up"),
+            ToOverlay::MirrorNoTouch => f.write_str("mirror-touch off"),
             ToOverlay::Gesture { index, step } => write!(f, "gesture {index} {step}"),
         }
     }
@@ -217,6 +223,10 @@ impl FromStr for ToOverlay {
                 }
                 _ => return Err(bad()),
             },
+            "mirror-touch" => match next()? {
+                "off" => ToOverlay::MirrorNoTouch,
+                _ => return Err(bad()),
+            },
             "gesture" => ToOverlay::Gesture {
                 index: next()?.parse().map_err(|_| bad())?,
                 step: next()?.parse().map_err(|_| bad())?,
@@ -241,6 +251,7 @@ impl fmt::Display for ToDaemon {
             ToDaemon::OpenMirror => f.write_str("open mirror"),
             ToDaemon::OpenPad => f.write_str("open scratchpad"),
             ToDaemon::Close => f.write_str("close"),
+            ToDaemon::Reload => f.write_str("reload"),
             ToDaemon::MirrorMap(None) => f.write_str("mirror-map off"),
             ToDaemon::MirrorMap(Some(m)) => {
                 let mode = if m.pointer { "pointer" } else { "touch" };
@@ -271,6 +282,7 @@ impl FromStr for ToDaemon {
             "open mirror" => Ok(ToDaemon::OpenMirror),
             "open scratchpad" => Ok(ToDaemon::OpenPad),
             "close" => Ok(ToDaemon::Close),
+            "reload" => Ok(ToDaemon::Reload),
             "mirror-map off" => Ok(ToDaemon::MirrorMap(None)),
             l if l.starts_with("gestures ") || l == "gestures" => {
                 let mut words = l.split_whitespace().skip(1);
@@ -350,6 +362,7 @@ mod tests {
             ToOverlay::PointerDown { x: 0.5, y: 0.25 },
             ToOverlay::PointerMove { x: 1.0, y: 0.0 },
             ToOverlay::PointerUp,
+            ToOverlay::MirrorNoTouch,
             ToOverlay::Gesture { index: 3, step: 2 },
         ] {
             assert_eq!(m.to_string().parse::<ToOverlay>(), Ok(m));
@@ -370,6 +383,7 @@ mod tests {
         assert!("gestures 60 swipe,3".parse::<ToDaemon>().is_err());
         assert!("gestures".parse::<ToDaemon>().is_err());
         assert_eq!("close\n".parse::<ToDaemon>(), Ok(ToDaemon::Close));
+        assert_eq!(ToDaemon::Reload.to_string().parse(), Ok(ToDaemon::Reload));
         assert_eq!(ToDaemon::Open.to_string().parse(), Ok(ToDaemon::Open));
         assert_eq!(
             ToDaemon::OpenMirror.to_string().parse(),

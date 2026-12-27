@@ -100,9 +100,11 @@ rows = 6
 # Two fingers zoom (pinch) and move the picture. One finger touches the mirrored monitor
 # through a virtual touchscreen of its own ("touchveil-mirror-dp-1" for DP-1), which the
 # overlay binds to that monitor in Hyprland (again after every Hyprland config reload).
-# Changes to trigger/edge/fingers need: systemctl --user restart touchveil-daemon
+# To set it up, use "Open mirror" in the tray menu and tap the monitor to show, or set output
+# here. Changes to this section need no restart.
 [mirror]
-# output = "DP-1"           # monitor to mirror (names: hyprctl monitors); required for the widget
+# output = "DP-1"           # monitor to mirror (names: hyprctl monitors); required for the
+                            #   gesture and the widget; "Open mirror" in the tray sets it
 # region = [0, 0, 1280, 720] # part of it: x, y, width, height in its logical pixels; unset = all
 fps = 30                    # upper limit; frames are only captured when the picture changes
 cursor = false              # show the mouse cursor in the mirror

@@ -25,6 +25,7 @@ WORK=$(mktemp -d)
 mkdir -p "$SHOTS" && SHOTS=$(realpath "$SHOTS")
 export XDG_RUNTIME_DIR="$WORK/run"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
+export XDG_STATE_HOME="$WORK/state"  # the log
 unset WAYLAND_DISPLAY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
 SOCK="$XDG_RUNTIME_DIR/touchveil.sock"
 CMDS="$WORK/commands"

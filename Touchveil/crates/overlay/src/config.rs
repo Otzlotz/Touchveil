@@ -952,6 +952,64 @@ pub fn save_always_show(path: &Path, patterns: &[String]) -> Result<(), String> 
     })
 }
 
+/// Writes `[mirror] output` into the config file. The line that is commented out in the
+/// example (`# output = "DP-1"`) becomes the setting; the rest of the file stays as it is.
+pub fn save_mirror_output(path: &Path, output: &str) -> Result<(), String> {
+    edit_doc(path, None, false, |doc| {
+        if let Some(text) = uncomment_mirror_output(&doc.to_string(), output) {
+            if let Ok(new) = text.parse() {
+                *doc = new;
+            }
+        }
+        set_keeping_comment(section(doc, "mirror")?, "output", output.into());
+        Ok(())
+    })
+}
+
+/// `text` with the commented out `output` of `[mirror]` set to `output`; without such a
+/// line, it is added below the header. `None` if there is no `[mirror]`, or it is set already.
+fn uncomment_mirror_output(text: &str, output: &str) -> Option<String> {
+    let is_output = |l: &str| {
+        let rest = l.trim_start().strip_prefix("output");
+        rest.is_some_and(|r| r.trim_start().starts_with('='))
+    };
+    let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+    let head = lines.iter().position(|l| {
+        l.trim_start()
+            .strip_prefix("[mirror]")
+            .is_some_and(|r| r.trim().is_empty() || r.trim_start().starts_with('#'))
+    })?;
+    let len = lines[head + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .unwrap_or(lines.len() - head - 1);
+    let body = head + 1..head + 1 + len;
+    if lines[body.clone()].iter().any(|l| is_output(l)) {
+        return None;
+    }
+    let new = format!("output = {}", toml_edit::Value::from(output));
+    let commented = body.clone().find(|&i| {
+        let l = lines[i].trim_start().strip_prefix('#');
+        l.is_some_and(is_output)
+    });
+    match commented {
+        Some(i) => {
+            // The explanation behind it stays in its column.
+            let old = lines[i].clone();
+            let after = old.find('=').map_or("", |at| &old[at + 1..]);
+            lines[i] = match after.find('#') {
+                Some(at) => {
+                    let column = old.len() - after.len() + at;
+                    format!("{new:<w$} {}", &after[at..], w = column.saturating_sub(1))
+                }
+                None => new,
+            };
+        }
+        None => lines.insert(head + 1, new),
+    }
+    Some(lines.join("\n"))
+}
+
 /// Writes the gallery's number of rows into the config file as `[apps] rows`, keeping a
 /// comment behind the old value and the rest of the file as it is.
 pub fn save_rows(path: &Path, rows: u32) -> Result<(), String> {
@@ -1012,6 +1070,8 @@ fn edit_doc(
 ) -> Result<(), String> {
     use toml_edit::DocumentMut;
     let err = |e: String| format!("{}: {e}", path.display());
+    // A link (dotfiles) stays one.
+    let path = &path.canonicalize().map_err(|e| err(e.to_string()))?;
     let text = std::fs::read_to_string(path).map_err(|e| err(e.to_string()))?;
     if base.is_some_and(|b| b != text) {
         return Err(err("changed by something else in the meantime".into()));
@@ -1026,12 +1086,14 @@ fn edit_doc(
     }
     Config::parse(&out).map_err(err)?;
     if backup {
-        std::fs::write(path.with_extension("toml.bak"), &text).map_err(|e| err(e.to_string()))?;
+        std::fs::copy(path, path.with_extension("toml.bak")).map_err(|e| err(e.to_string()))?;
     }
-    // Write next to it and rename, so that a reader never sees half a file.
+    // Copying keeps the permissions; renaming never shows a reader half a file.
     let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, out).map_err(|e| err(e.to_string()))?;
-    std::fs::rename(&tmp, path).map_err(|e| err(e.to_string()))
+    std::fs::copy(path, &tmp)
+        .and_then(|_| std::fs::write(&tmp, out))
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| err(e.to_string()))
 }
 
 /// Writes the result of the layout editor into the config file: the place of every
@@ -1571,10 +1633,17 @@ impl Config {
         g.columns = g.columns.clamp(1, 32);
         g.rows = g.rows.clamp(1, 32);
         let p = &mut self.overlay;
-        p.size = p.size.clamp(0.1, 1.0);
-        p.swipe_close = p.swipe_close.clamp(0.05, 0.9);
+        p.size = within(p.size, 0.1, 1.0, 0.45);
+        p.swipe_close = within(p.swipe_close, 0.05, 0.9, 0.25);
         p.auto_close_s = p.auto_close_s.min(3600);
-        self.theme.dim = self.theme.dim.clamp(0.0, 1.0);
+        // Sizes that cannot be drawn (negative, huge, nan) would end the overlay.
+        let (t, d) = (&mut self.theme, Theme::default());
+        t.dim = within(t.dim, 0.0, 1.0, d.dim);
+        t.font_size = within(t.font_size, WIDGET_FONT.0, WIDGET_FONT.1, d.font_size);
+        t.gap = within(t.gap, 0.0, 200.0, d.gap);
+        t.padding = within(t.padding, 0.0, 300.0, d.padding);
+        t.radius = within(t.radius, 0.0, 500.0, d.radius);
+        t.border_width = within(t.border_width, 0.0, 50.0, d.border_width);
         self.theme.animation_ms = self.theme.animation_ms.min(2_000);
         self.theme.fog_density = if self.theme.fog_density.is_finite() {
             self.theme.fog_density.clamp(0.3, 1.4)
@@ -1860,6 +1929,22 @@ impl Config {
     }
 }
 
+/// `v` within `lo` and `hi`; `default` if it is no number.
+fn within(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    if v.is_nan() {
+        default
+    } else {
+        v.clamp(lo, hi)
+    }
+}
+
+/// Whether the layout editor can write the widgets of this file: they have to be
+/// `[[widget]]` tables (not `widget = [{ ... }]`).
+pub fn layout_editable(text: &str) -> bool {
+    text.parse::<toml_edit::DocumentMut>()
+        .is_ok_and(|d| d.get("widget").is_none_or(|w| w.is_array_of_tables()))
+}
+
 /// Checks one widget on a grid of `grid` cells (`mirror_output`: [mirror] output, needed
 /// by mirror widgets).
 fn check_widget(
@@ -1997,11 +2082,17 @@ pub fn find() -> Option<PathBuf> {
 pub struct Watched {
     pub path: Option<PathBuf>,
     mtime: Option<SystemTime>,
+    /// The file was missing at the last look (said once, not every time).
+    missing: bool,
 }
 
 impl Watched {
     pub fn new(path: Option<PathBuf>) -> Self {
-        Self { path, mtime: None }
+        Self {
+            path,
+            mtime: None,
+            missing: false,
+        }
     }
 
     /// `None`: unchanged. `Some(Ok)`: reloaded. `Some(Err)`: file broken.
@@ -2014,10 +2105,12 @@ impl Watched {
             return None;
         };
         let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        if mtime.is_some() && mtime == self.mtime {
+        let missing = mtime.is_none();
+        if mtime == self.mtime && (!missing || self.missing) {
             return None;
         }
         self.mtime = mtime;
+        self.missing = missing;
         Some(load(path))
     }
 }
@@ -2427,6 +2520,47 @@ mod tests {
     }
 
     #[test]
+    fn mirror_output_is_saved() {
+        let path =
+            std::env::temp_dir().join(format!("touchveil-mirror-{}.toml", std::process::id()));
+        let save = |before: &str, output: &str| {
+            std::fs::write(&path, before).unwrap();
+            save_mirror_output(&path, output).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let c = Config::parse(&text).unwrap();
+            assert_eq!(c.mirror.output.as_deref(), Some(output), "{text}");
+            text
+        };
+        // The example: only its commented line changes, the explanation keeps its column.
+        let example = include_str!("../../../config.example.toml");
+        let text = save(example, "HDMI-A-1");
+        let changed: Vec<(&str, &str)> = example
+            .lines()
+            .zip(text.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(example.lines().count(), text.lines().count());
+        let [(old, new)] = changed[..] else {
+            panic!("{changed:?}");
+        };
+        assert!(new.starts_with("output = \"HDMI-A-1\" "), "{new}");
+        assert_eq!(old.rfind('#'), new.rfind('#'));
+
+        // Without the commented line, without the section, and with an empty value.
+        assert_eq!(
+            save("[mirror]\nfps = 20\n[grid]\ncolumns = 3\n", "DP-1"),
+            "[mirror]\noutput = \"DP-1\"\nfps = 20\n[grid]\ncolumns = 3\n"
+        );
+        save("[grid]\ncolumns = 3\n", "DP-1");
+        save("", "DP-1");
+        assert_eq!(
+            save("[mirror]\noutput = \"\" # none\n", "DP-2"),
+            "[mirror]\noutput = \"DP-2\" # none\n"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn rows_are_saved() {
         let path = std::env::temp_dir().join(format!("touchveil-rows-{}.toml", std::process::id()));
         let rows_of = |p: &Path| {
@@ -2598,6 +2732,70 @@ rows = 6
         assert!(c.widget.is_empty());
         let _ = std::fs::remove_file(path.with_extension("toml.bak"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saving_keeps_links_and_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("touchveil-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, link) = (dir.join("dotfiles.toml"), dir.join("config.toml"));
+        std::fs::write(&file, "[apps]\nrows = 3\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&file, &link).unwrap();
+        save_rows(&link, 4).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "[apps]\nrows = 4\n"
+        );
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_file_is_reported_once() {
+        let path = std::env::temp_dir().join(format!("touchveil-gone-{}", std::process::id()));
+        std::fs::write(&path, "").unwrap();
+        let mut w = Watched::new(Some(path.clone()));
+        assert!(matches!(w.poll(), Some(Ok(_))));
+        assert!(w.poll().is_none());
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(w.poll(), Some(Err(_))));
+        assert!(w.poll().is_none());
+        std::fs::write(&path, "").unwrap();
+        assert!(matches!(w.poll(), Some(Ok(_))));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sizes_that_cannot_be_drawn_are_limited() {
+        let theme = |v: &str| {
+            let text = format!(
+                "[theme]\nfont_size = {v}\ngap = {v}\npadding = {v}\nradius = {v}\n\
+                 border_width = {v}\ndim = {v}\n"
+            );
+            let t = Config::parse(&text).unwrap().theme;
+            [
+                t.font_size,
+                t.gap,
+                t.padding,
+                t.radius,
+                t.border_width,
+                t.dim,
+            ]
+        };
+        assert_eq!(theme("-5"), [8.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(theme("inf"), [96.0, 200.0, 300.0, 500.0, 50.0, 1.0]);
+        assert_eq!(theme("nan"), [22.0, 12.0, 24.0, 14.0, 1.0, 0.55]);
+    }
+
+    #[test]
+    fn only_widget_tables_can_be_edited() {
+        assert!(layout_editable(""));
+        assert!(layout_editable("[[widget]]\ntype = \"apps\"\n"));
+        assert!(!layout_editable("widget = [{ type = \"apps\" }]\n"));
     }
 
     #[test]

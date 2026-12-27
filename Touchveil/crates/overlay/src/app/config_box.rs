@@ -46,6 +46,15 @@ pub(super) struct ConfigBox {
     model: Rc<VecModel<Value>>,
 }
 
+/// A button of a dialog box (`box_draw`).
+pub(super) struct BoxButton<H> {
+    pub hit: H,
+    pub label: String,
+    /// Drawn in the accent color.
+    pub active: bool,
+    pub pressed: bool,
+}
+
 impl ConfigBox {
     pub fn new(config: Option<&Path>) -> Self {
         let offer = config.is_some_and(config_update::should_offer);
@@ -90,8 +99,9 @@ impl Overlay {
     /// The overlay opened.
     pub(super) fn config_box_opened(&mut self) {
         let opening = std::mem::take(&mut self.config_box.opening);
-        // Not over a touch app's question or the layout editor: next time then.
-        if self.config_box.state != State::Waiting || self.tapps.asking() || self.editing() {
+        // Not over another question or the layout editor: next time then.
+        let busy = self.tapps.asking() || self.editing() || self.mirror_box.shown();
+        if self.config_box.state != State::Waiting || busy {
             return;
         }
         if !config_update::claim_offer() {
@@ -178,7 +188,10 @@ impl Overlay {
     pub(super) fn config_box_draw(&mut self) {
         let (title, text, labels) = match &self.config_box.state {
             State::Off | State::Waiting => {
-                self.set("cfgbox-on", Value::Bool(false));
+                // The other box may be shown in its place.
+                if !self.mirror_box.shown() {
+                    self.box_hide();
+                }
                 return;
             }
             State::Asking => (
@@ -191,6 +204,32 @@ impl Overlay {
             ),
             State::Done(title, text) => (title.clone(), text.clone(), &[(Hit::Close, "OK")][..]),
         };
+        let pressed = self.config_box.pressed;
+        let row = labels
+            .iter()
+            .enumerate()
+            .map(|(i, (hit, label))| BoxButton {
+                hit: *hit,
+                label: (*label).into(),
+                active: i + 1 == labels.len(),
+                pressed: pressed == Some(*hit),
+            })
+            .collect();
+        self.config_box.buttons = self.box_draw(&title, &text, &[row]);
+    }
+
+    pub(super) fn box_hide(&self) {
+        self.set("cfgbox-on", Value::Bool(false));
+    }
+
+    /// Shows a dialog box with rows of buttons, and returns where they are. Used by the box
+    /// above and the one that asks for the monitor to mirror; only one is shown at a time.
+    pub(super) fn box_draw<H: Copy>(
+        &self,
+        title: &str,
+        text: &str,
+        rows: &[Vec<BoxButton<H>>],
+    ) -> Vec<(H, Rect)> {
         let t = &self.cfg.theme;
         let (pad, gap) = (t.padding.max(16.0) * 1.25, t.gap.max(8.0));
         let button_h = self.layout.mirror_close.h;
@@ -211,47 +250,40 @@ impl Overlay {
                 * 1.35
         };
         let text_h =
-            lines(&title, t.font_size * 1.3) + lines(&text, t.font_size * 0.85) + t.font_size * 0.5;
-        let h = pad + text_h + pad + button_h + pad;
+            lines(title, t.font_size * 1.3) + lines(text, t.font_size * 0.85) + t.font_size * 0.5;
+        let buttons_h = rows.len() as f32 * (button_h + gap) - gap;
+        let h = pad + text_h + pad + buttons_h + pad;
         let frame = Rect {
             x: ((self.size.0 - w) / 2.0).round(),
             y: ((self.size.1 - h) / 2.0).max(0.0).round(),
             w,
             h,
         };
-        let n = labels.len() as f32;
-        let bw = (inner - (n - 1.0) * gap) / n;
-        let buttons: Vec<(Hit, Rect)> = labels
-            .iter()
-            .enumerate()
-            .map(|(i, (hit, _))| {
+        let mut places = Vec::new();
+        let mut model = Vec::new();
+        for (j, row) in rows.iter().enumerate() {
+            let n = row.len() as f32;
+            let bw = (inner - (n - 1.0) * gap) / n;
+            for (i, b) in row.iter().enumerate() {
                 let r = Rect {
                     x: frame.x + pad + i as f32 * (bw + gap),
-                    y: frame.y + h - pad - button_h,
+                    y: frame.y + h - pad - buttons_h + j as f32 * (button_h + gap),
                     w: bw,
                     h: button_h,
                 };
-                (*hit, r)
-            })
-            .collect();
-        let pressed = self.config_box.pressed;
-        let rows: Vec<Value> = buttons
-            .iter()
-            .zip(labels)
-            .enumerate()
-            .map(|(i, ((hit, r), (_, label)))| {
-                Value::Struct(Struct::from_iter([
+                model.push(Value::Struct(Struct::from_iter([
                     ("x".to_string(), num(r.x)),
                     ("y".into(), num(r.y)),
                     ("w".into(), num(r.w)),
                     ("h".into(), num(r.h)),
-                    ("label".into(), Value::String((*label).into())),
+                    ("label".into(), Value::String(b.label.as_str().into())),
                     ("sub".into(), Value::String("".into())),
-                    ("active".into(), Value::Bool(i + 1 == labels.len())),
-                    ("pressed".into(), Value::Bool(pressed == Some(*hit))),
-                ]))
-            })
-            .collect();
+                    ("active".into(), Value::Bool(b.active)),
+                    ("pressed".into(), Value::Bool(b.pressed)),
+                ])));
+                places.push((b.hit, r));
+            }
+        }
         for (name, v) in [
             ("cfgbox-x", frame.x),
             ("cfgbox-y", frame.y),
@@ -264,8 +296,8 @@ impl Overlay {
         }
         self.set("cfgbox-title", Value::String(title.into()));
         self.set("cfgbox-text", Value::String(text.into()));
-        self.config_box.buttons = buttons;
-        self.config_box.model.set_vec(rows);
+        self.config_box.model.set_vec(model);
         self.set("cfgbox-on", Value::Bool(true));
+        places
     }
 }

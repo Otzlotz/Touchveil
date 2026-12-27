@@ -3,8 +3,12 @@
 
 use super::{Msg, Overlay};
 use crate::keyrepeat::{self, Held, Repeater};
+use crate::scratchpad::clip::{self, Clip, Want};
 use layer_shika::calloop::channel::Sender;
 use std::sync::{Arc, Mutex};
+
+/// Warning: nothing could be pasted into a field.
+const PASTE_WARNING: &str = "paste";
 
 pub(super) struct Keys {
     held: Held,
@@ -13,6 +17,11 @@ pub(super) struct Keys {
     gen: u64,
     /// Hyprland's rate and delay, read in the background when the keyboard is taken.
     hyprland: Arc<Mutex<Option<(u32, u32)>>>,
+    /// Number of the field being typed into, so that a late paste does not end up in
+    /// another one.
+    field: u64,
+    /// The clipboard is being read for this field.
+    pasting: bool,
 }
 
 impl Keys {
@@ -22,6 +31,8 @@ impl Keys {
             repeater: Repeater::new(tx),
             gen: 0,
             hyprland: Arc::default(),
+            field: 0,
+            pasting: false,
         }
     }
 }
@@ -61,6 +72,8 @@ impl Overlay {
     pub(super) fn keys_focus(&mut self, on: bool) {
         self.keys.held.stop();
         self.keys.repeater.stop();
+        self.keys.field += 1;
+        self.keys.pasting = false;
         let cfg = &self.cfg.keyboard;
         if on && cfg.repeat && (cfg.repeat_rate == 0 || cfg.repeat_delay == 0) {
             // Read again each time, so a changed Hyprland setting applies without restart.
@@ -89,6 +102,39 @@ impl Overlay {
             hd
         };
         (rate, delay)
+    }
+
+    /// Ctrl+V in a field of the layout editor or the name of an app folder: reads the
+    /// clipboard in the background (`Msg::FieldClip`).
+    pub(super) fn field_paste(&mut self) {
+        if self.keys.pasting {
+            return;
+        }
+        self.keys.pasting = true;
+        let (tx, field) = (self.tx.clone(), self.keys.field);
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::FieldClip(field, clip::get(Want::Text)));
+        });
+    }
+
+    /// The clipboard's text for field number `field`.
+    pub(super) fn field_clip(&mut self, field: u64, res: Result<Clip, String>) {
+        if field != self.keys.field {
+            return; // typing there has ended
+        }
+        self.keys.pasting = false;
+        match res {
+            Ok(Clip::Text(text)) => {
+                self.unwarn(PASTE_WARNING);
+                if self.sheet_typing() {
+                    self.sheet_paste(&text);
+                } else if self.apps_typing() {
+                    self.apps_paste(&text);
+                }
+            }
+            Ok(Clip::Image(_)) => {} // only text was asked for
+            Err(e) => self.warn(PASTE_WARNING, &e),
+        }
     }
 
     /// Applies one key to whatever is typed into.

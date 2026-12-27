@@ -112,6 +112,7 @@ Line-based text, see `crates/common/src/protocol.rs`.
 | `down <slot> <x> <y>`, `move …`, `up <slot>` | Touches while open, normalized 0..1 and already rotated. |
 | `hint <x> <y>` / `hint off` | A finger is in the edge strip (edge hint). |
 | `pointer down <x> <y>`, `pointer move …`, `pointer up` | Pointer mode of the mirror: a finger on the picture, as a position on the mirrored monitor. |
+| `mirror-touch off` | Single touches on the shown mirror cannot reach its monitor (no mirror device). |
 | `gesture <index> <step>` | Custom gesture `index` (in the order of the last `gestures` line) fired; `step` counts repeats from 0. |
 
 | Overlay → daemon | Meaning |
@@ -120,6 +121,7 @@ Line-based text, see `crates/common/src/protocol.rs`.
 | `open mirror` | Open the mirror without the gesture (tray). |
 | `open scratchpad` | Open the scratchpad without the gesture (tray). |
 | `close` | Close and give the touchscreen back. |
+| `reload` | The config file may have changed: read it again (sent on connect and after every change). |
 | `gestures <gather_ms> <shape>…` | The custom gestures (at most 32), sent on connect and whenever they change; a shape is `kind,fingers,direction,edge,distance,hold_ms,repeat`. |
 | `mirror-map <monitor> touch\|pointer <12 numbers>` / `mirror-map off` | The mirrored monitor, how single touches are passed on, where the mirror's picture is, what part of the mirrored monitor it shows and where its ✕ is (three rectangles x y w h, normalized); `off`: the mirror is not shown. |
 
@@ -174,6 +176,17 @@ screencopy not supported) are shown in the mirror view and retried every 2 s.
 Opened from the panel's widget, ✕ goes back to the panel; opened directly (mirror gesture,
 tray menu "Open mirror"), ✕ closes the overlay. While the mirror gesture is dragged, the
 mirror fades in with its progress.
+
+**Setting it up** (`app/mirror_box.rs`): while no monitor is set, "Open mirror" in the tray
+menu lists the other monitors in a box (drawn like the config box, `box_draw`). The one that
+is tapped is written into the config file as `[mirror] output`
+(`config::save_mirror_output`: the example's commented out line becomes the setting), then
+the mirror opens.
+
+**When touches do not arrive**, a note at the bottom of the mirror says so (`touch_note`): the
+daemon has no mirror device for the monitor (`mirror-touch off`), Hyprland did not take the
+binding (`Msg::MirrorBound` from `hypr.rs`), or the virtual pointer does not work.
+`tests/mirror-setup.sh` checks the box and the note.
 
 **Zoom and pan** (`crates/overlay/src/viewport.rs`): two fingers on the picture pinch. The
 source point under their midpoint at touch-down stays under the midpoint, so changing the
@@ -469,7 +482,7 @@ a folder: into that folder) or `Action::AddTo`. Carried out of an open folder's 
 the folder closes and lifting anywhere not armed takes the app out (`Action::Remove`). A
 folder left empty by taking out its last app goes away. A tap on the open folder's name
 types a new one (`scratchpad::edit::Editor`, the keyboard taken like the scratchpad's text
-boxes; Enter or a tap elsewhere keeps it, Escape drops it; `Action::Rename`, made unique).
+boxes, Ctrl+V included; Enter or a tap elsewhere keeps it, Escape drops it; `Action::Rename`, made unique).
 Done, a tap next to the icons or closing the gallery ends editing. The change is written into the config file with `toml_edit`
 (`config::save_folders`: only `[apps] folder` is replaced, comments stay, the result is
 parsed before it is written, then renamed into place) and read back through the normal
@@ -781,13 +794,14 @@ the events `TV_EVENT_BUTTON_*`; since 4 `tv_is_connected` and `tv_protocol_versi
   500 ms; a stuck connection is dropped, the next one gets them all). A `toggle` from
   Touchveil updates the kept state, so the next connection shows it as it is.
 - **GPU surfaces** (`Options::gpu` / `TV_GPU`; `gpu.rs`, `run_gpu` in `pw.rs`): the
-  surface owns a ring of 4 linear RGBA DMA-BUFs (`DRM_FORMAT_ABGR8888`, modifier 0)
-  from GBM (libgbm loaded at runtime; render node `TOUCHVEIL_RENDER_NODE`, else the first
+  surface owns a ring of 4 RGBA DMA-BUFs (`DRM_FORMAT_ABGR8888`) from GBM (libgbm loaded at runtime; render node `TOUCHVEIL_RENDER_NODE`, else the first
   one). The program renders into them: `acquire_buffer` gives one (`GpuBuffer`: id, fd,
   stride, offset, fourcc, modifier; the same until submitted, `None` while all are
   busy), it renders (e.g. EGLImage as a framebuffer's color attachment), waits for the
-  GPU (`glFinish` or a fence) and calls `submit_buffer(id)`. Linear so that every GPU
-  can render into and import them, and the CPU can read them. The stream offers two
+  GPU (`glFinish` or a fence) and calls `submit_buffer(id)`. Linear (modifier 0) where
+  possible, so that every GPU can import them and the CPU can read them. NVIDIA's driver
+  cannot render into linear buffers (`gbm_bo_create` fails), so there they are tiled with
+  the modifier the driver picks. The stream offers two
   formats, RGBA as DMA-BUF with that modifier (MANDATORY), then RGBA in memory, and
   makes its buffers itself (`ALLOC_BUFFERS`, `add_buffer`):
   - DMA-BUF (Touchveil with `[streams] dmabuf = true`): PipeWire buffer `i` is ring
@@ -797,7 +811,9 @@ the events `TV_EVENT_BUTTON_*`; since 4 `tv_is_connected` and `tv_protocol_versi
     No repeat of the last frame when a consumer starts: the program's next frame comes.
   - Shared memory (the default in Touchveil): memory files, and the ring buffers are
     handed out in turn; `process` copies the submitted one (mapped, between
-    `DMA_BUF_IOCTL_SYNC` brackets) into a memory file. The last one is sent again when
+    `DMA_BUF_IOCTL_SYNC` brackets) into a memory file. A tiled one is read with
+    `glReadPixels` instead (`readback.rs`): the PipeWire thread opens a GL ES context of
+    its own for that, on the same GPU (libEGL and libGLESv2 loaded at runtime). The last one is sent again when
     a consumer starts.
   - No consumer: the ring buffers in turn, submitting drops the frame.
   The PipeWire thread's state is a `RefCell`; `trigger_process` may run `process` right
@@ -1057,7 +1073,7 @@ overlay.
 ### Tray
 
 The icon (`tray.rs`) is started before the monitor is looked for. While the overlay waits
-for its monitor, the menu says so and only *Edit config* and *Quit* work. Registering with
+for its monitor, the menu says so and only *Edit config*, *Show log* and *Quit* work. Registering with
 the bar and every change of the icon happen in a thread of their own, because a bar that
 does not answer blocks them. After an error (no session bus yet, the bar ended while it was
 asked) that thread registers anew, after 1 s, then less and less often, at most 30 s apart.
@@ -1087,6 +1103,16 @@ editor is still starting. Elsewhere only the exit code counts. Without an editor
 `org.freedesktop.FileManager1.ShowItems` shows the file selected in its folder, else the
 default app for folders opens it; the last resort is a notification
 (`org.freedesktop.Notifications`, else Hyprland's own) and a warning card.
+
+*Show log* (`log.rs`) opens `touchveil-log.txt` the same way (`text/x-log`, else
+`text/plain`): the overlay's messages of this run, the service's last 300 lines
+(`journalctl`) and the overlay's run before, collected on every click. Once the overlay
+holds the instance lock, its stderr goes through a process of its own (`--write-log`),
+which passes it on and also writes it, with the time, to `overlay.log` in
+`$XDG_STATE_HOME/touchveil` (`~/.local/state/touchveil`); the start before becomes
+`overlay.old.log`. That process ends when nobody holds its input any more, so the last
+lines of a crash get there too. Starting over after the monitor was unplugged goes on in
+the same log (`--logging`). A log over 1 MiB loses its older half.
 
 **Test:** `tests/tray.sh` clicks the menu's entries over D-Bus, with scripts as editors and
 a stand-in for Hyprland's command socket.
@@ -1174,10 +1200,19 @@ anyway (gesture, daemon), the changes are thrown away.
 - ▦ opens a popup with − / + for columns and rows (1 to 12); shrinking stops where a
   widget would fall out.
 - Every change is one undo step; dragging the panel size is one step too.
-- *+ Widget* or a tap on an empty cell opens a sheet over the grid (`app/editor_sheet.rs`)
-  with the types and ready-made widgets (`widget_form.rs`: `TYPES`, `TEMPLATES`). A new
-  widget goes to the tapped cell (shrunk until it fits) or the first free place of its
-  size, then its properties open. A tap on a widget opens them too.
+- *+ Widget* or a tap on an empty cell opens a sheet (`app/editor_sheet.rs`) with the types
+  and ready-made widgets (`widget_form.rs`: `TYPES`, `TEMPLATES`). A new widget goes to the
+  tapped cell (shrunk until it fits) or the first free place of its size, then its
+  properties open. A tap on a widget opens them too.
+- The sheet never covers the grid (`layout.rs`: `sheet_places`): it lies next to the panel
+  if the screen has room there, else the grid shrinks and the two share the panel. The grid
+  stays usable meanwhile (another widget, another cell), and what the sheet is about is
+  marked in it. The panel's size handle is hidden as long as the sheet is open.
+- A new widget is a draft (`Draft`) until *Add* below its properties. It already lies in the
+  editor's state, so it is drawn, moved, resized and checked like the others; *Discard*, its
+  × and *‹ Back* (to the types) take back every undo step since then, *Add* makes them one
+  (`Editor::undo_to`, `squash`). Meanwhile the other widgets and Done, ▦ and + Widget are
+  locked, a tap on an empty cell moves the draft, and *Add* refuses an incomplete one.
 - The properties form is made from `widget_form::TYPES`: per type its fields (text,
   command, whole number, number, yes/no, yes/no/unset, color) and its list (`series` of
   a graph, `cases` of a switch: add, remove, move up). A widget is edited as a TOML
@@ -1187,7 +1222,9 @@ anyway (gesture, daemon), the changes are thrown away.
   opens the first incomplete widget instead of saving.
 - Text fields take the keyboard like the scratchpad's text boxes (layer shell
   `keyboard_interactivity` exclusive while one is tapped, keys through the same
-  `FocusScope`); Enter, Tab or Escape or another tap ends it. There is no on-screen
+  `FocusScope`); Enter, Tab or Escape or another tap ends it. Ctrl+V pastes text
+  (`keys::field_paste`, `Msg::FieldClip`): a command keeps its lines, other fields get one
+  line; a paste that arrives after typing there has ended is dropped. There is no on-screen
   keyboard (decided with Simon), so types and templates come with working defaults.
 - ▶ *Test* runs the command the widget would read (`state`, `value`, a display's or
   button's `exec`, a graph line's command) with a 5 s timeout and shows its first lines.
@@ -1206,7 +1243,8 @@ anyway (gesture, daemon), the changes are thrown away.
 
 **Test:** `tests/editor.sh` moves, swaps, blocks, resizes and deletes widgets, changes the
 panel size, the grid and undoes in a headless Sway, then checks the written config
-(places, comments, backup) and that Cancel writes nothing; then it adds a display on an
+(places, comments, backup) and that Cancel writes nothing; then it checks that the sheet
+leaves the grid visible and that a new widget stays only after Add, adds a display on an
 empty cell and types its command with `wtype`, adds a switch with + Widget, checks that
 Done refuses an incomplete button and saves after undo.
 
@@ -1311,10 +1349,10 @@ failing command shows a warning card and commands stop on close.
 | `[apps] favorites`, `hide` | `[]`, `[]` | Desktop file ids shown first (and under ★), or left out. |
 | `[[apps.folder]] name`, `apps` | none | Folders of the gallery; also created and filled by holding an app. |
 
-Changes to the daemon part (`device`, `rotate`, `[gesture]`, `[actions]`, the gestures of
-`[mirror]` and `[scratchpad]`) need
-`systemctl --user restart touchveil-daemon` (except `[gesture] gather_ms`, which the overlay
-sends); the overlay reloads its part on the next open, `[[gestures]]` also while closed.
+The overlay looks at the file every two seconds while closed and whenever it opens. When it
+took over a change, it sends `reload`, and the daemon reads the file as well
+(`ConfigFile::refresh`), once no gesture is running. Only `device`, `rotate` and `socket` need
+`systemctl --user restart touchveil-daemon`.
 
 ### Updating the explanations
 
@@ -1368,6 +1406,7 @@ Touchveil/
 │   │       │   ├── view.rs       pass theme, layout, widgets to Slint
 │   │       │   ├── touch.rs      hit testing, tap, drag, push back
 │   │       │   ├── mirror.rs     mirror view: open, close, frames, pinch, double tap, fling
+│   │       │   ├── mirror_box.rs box that asks which monitor to mirror
 │   │       │   ├── editor.rs     layout editor: toolbar, handles, drag and drop, saving
 │   │       │   ├── editor_sheet.rs  its sheet: new widget, properties form, typing, ▶ Test
 │   │       │   ├── graphs.rs     graph widgets: lines for Slint, warnings
@@ -1430,7 +1469,8 @@ Touchveil/
 │   │       ├── link.rs         connection to the daemon
 │   │       ├── touchscreen.rs  why the touchscreen does not work (missing, no permission)
 │   │       ├── tray.rs         tray icon
-│   │       ├── open_config.rs  "Edit config": editor, else folder, else notification
+│   │       ├── log.rs          log file of the overlay, "Show log"
+│   │       ├── open_config.rs  "Edit config", "Show log": editor, else folder, else notification
 │   │       ├── icon.rs         Touchveil's icon, drawn for the tray
 │   │       ├── ticker.rs       clock for displays and timeouts, frames of the fog
 │   │       └── outputs.rs      monitor selection, waiting for it, unplug
@@ -1456,6 +1496,7 @@ Touchveil/
 ├── tests/touchapps.sh        touch apps test: box, direct touch, protocol 2, panel gesture, switcher
 ├── tests/sdk.sh              SDK test: touchveil-check, Rust, C++, C#, Java and OpenGL examples as touch apps, headless Sway
 ├── tests/tray.sh             tray test: menu over D-Bus, views, "Edit config", headless Sway
+├── tests/mirror-setup.sh     mirror setup test: monitor box, saving, notes, headless Sway
 ├── tests/tray-icon.sh        tray icon test: hanging or restarting bar, late bus or monitor
 ├── tests/volume.sh           volume panel test: private PipeWire, test tones, headless Sway
 ├── tests/gestures.sh         custom gestures (overlay side) in a headless Sway

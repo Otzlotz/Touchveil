@@ -7,13 +7,14 @@ use crate::exec;
 use crate::fog;
 use crate::layout::Layout;
 use crate::layout::Rect;
+use crate::link::send_to_daemon;
 use crate::workspaces::appicon;
 use layer_shika::slint::{
     self, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel,
 };
 use layer_shika::slint_interpreter::{Struct, Value};
 use std::time::Instant;
-use touchveil_common::Edge;
+use touchveil_common::{Edge, ToDaemon};
 
 /// Stands for "no color given" in the rows for Slint.
 const NO_COLOR: Color = Color([0; 4]);
@@ -65,6 +66,7 @@ impl Overlay {
             Some(Ok(cfg)) => {
                 self.unwarn(CONFIG_WARNING);
                 self.apply_config(cfg);
+                send_to_daemon(&self.writer, ToDaemon::Reload);
             }
             Some(Err(e)) => {
                 eprintln!("Config: {e}");
@@ -81,7 +83,6 @@ impl Overlay {
         if self.cfg.apps.rows != old_rows {
             self.apps.set_rows(self.cfg.apps.rows);
         }
-        let mirror = self.cfg.mirror.output.is_some();
         let streams = self.cfg.streams.tray;
         let touchapps = self.cfg.streams.touchapps_tray && self.cfg.streams.app_mode;
         let volume = self.cfg.volume.tray;
@@ -89,7 +90,6 @@ impl Overlay {
         let shot = self.cfg.scratchpad.screenshot_tray;
         self.tray.update(move |t| {
             t.screenshot = shot;
-            t.mirror = mirror;
             t.streams = streams;
             t.touchapps = touchapps;
             t.volume = volume;
@@ -204,10 +204,14 @@ impl Overlay {
         }
         self.size = size;
         self.layout = Layout::compute(&self.cfg, size.0, size.1);
+        if self.sheet_shown() {
+            self.layout.open_sheet(&self.cfg);
+        }
         if self.tapps.asking() {
             self.tapp_box();
         }
         self.config_box_draw();
+        self.mirror_box_draw();
         self.sw_layout();
         let l = &self.layout;
         for (name, v) in [
@@ -538,7 +542,7 @@ impl Overlay {
             ("plot-h".into(), num(plot.h)),
             ("kind".into(), Value::Number(kind as f64)),
             ("hidden".into(), Value::Bool(hidden)),
-            ("editing".into(), Value::Bool(panel && self.editing())),
+            ("editing".into(), Value::Bool(panel && self.edit_movable(i))),
             ("dragged".into(), Value::Bool(dragged)),
             ("invalid".into(), Value::Bool(self.edit_invalid(i))),
             ("x".into(), num(r.x)),

@@ -20,7 +20,8 @@ closed, the touchscreen works as usual.
   them (onto one of the same size swaps the two), drag the corner handle to resize, × to
   delete, the handle at the panel's edge to make it wider or narrower, ▦ for more or fewer
   columns and rows, ↶ to undo. *+ Widget* (or a tap on an empty cell) adds a widget of any
-  type or a ready-made one (clock, volume, power profile, CPU graph …); a tap on a widget
+  type or a ready-made one (clock, volume, power profile, CPU graph …): it is shown in the
+  grid at once, but stays only after *Add* below its settings; a tap on a widget
   opens its settings: commands and labels typed with your keyboard, numbers, colors, the
   lines of a graph and the cases of a switch, and ▶ *Test* to try a command. *Done* writes
   it into your config (comments stay, the old file is kept as `config.toml.bak`), *Cancel*
@@ -71,7 +72,7 @@ closed, the touchscreen works as usual.
   command (`[[gestures]]`). Swipes can repeat while you drag, e.g. for brightness. A short
   hint shows what fired.
 - **Tray icon** with *Open overlay*, *Open streams*, *Open touch apps*, *Volume*, *Open scratchpad*, *Screenshot to
-  scratchpad*, *Edit layout*, *Edit config* and *Quit*.
+  scratchpad*, *Edit layout*, *Edit config*, *Show log* and *Quit*.
 
 ## Screenshots
 
@@ -132,21 +133,40 @@ exec-once = ~/.local/bin/touchveil-overlay
 | Gesture | What happens |
 |---------|--------------|
 | Two fingers in from the right edge | Opens the panel. Let go after about halfway, or flick. |
-| Two fingers in from the opposite edge | Opens the mirror (with `[mirror] output` set). |
+| Two fingers in from the opposite edge | Opens the mirror (once it is [set up](#set-up-the-mirror)). |
 | Two fingers down from the top edge | Opens the scratchpad. |
 | Push the panel back, tap next to it, or ✕ | Closes it. |
 | In the mirror: pinch / two-finger drag | Zoom / move the picture; a quick drag glides on, a touch stops it. |
 | In the mirror: double tap with two fingers | Zoom in there, or back out to the whole picture. |
 | In the mirror: three fingers sideways | Switch to the next mirrored monitor. |
+| In the mirror: one finger | Touches the mirrored monitor. |
 | In a stream: one finger / two fingers | Goes to the sending program, if it takes touches / zoom. |
+
+### Set up the mirror
+
+1. Pick *Open mirror* in the tray menu and tap the monitor to show. Without a tray, set it in
+   the config instead (`hyprctl monitors` lists the names):
+
+   ```toml
+   [mirror]
+   output = "DP-1"
+   ```
+
+2. From then on, two fingers in from the edge across from the panel open the mirror too.
+3. One finger on the picture touches that monitor. For apps that ignore touch, set
+   `input = "pointer"` under `[mirror]`: the finger then moves the mouse pointer and clicks.
+
+Nothing has to be added to Hyprland's config, and no restart is needed: Touchveil creates a
+virtual touchscreen for the monitor and binds it there itself.
 
 ## Configure
 
 Everything lives in `~/.config/touchveil/config.toml`. It starts as a copy of
 [`config.example.toml`](Touchveil/config.example.toml), which documents every option and
-contains the ready-made widgets. Changes apply the next time you open the overlay (custom
-gestures within two seconds); if the file has a mistake, the old settings stay and the
-overlay shows the error.
+contains the ready-made widgets. Changes apply within two seconds, or when you open the
+overlay next; only `device`, `rotate` and `socket` need
+`systemctl --user restart touchveil-daemon`. If the file has a mistake, the old settings stay
+and the overlay shows the error.
 
 After an update, your config may not explain the newest options yet. A box offers once, after
 the start, to add the missing explanations; later `touchveil-overlay --update-config` does
@@ -234,11 +254,21 @@ repeat = 0.05         # again every 5 % of the screen while dragging
   `xdg-mime default micro.desktop text/plain application/toml`. An editor like micro runs in
   `[apps] terminal`. Without an editor, the file manager shows the folder.
 - **No read access to /dev/input:** run `./install.sh` again.
-- **Wrong touch device:** set `device = "..."` at the top of the config (`libinput list-devices`).
+- **Wrong touch device:** set `device = "..."` at the top of the config (`libinput list-devices`)
+  and run `systemctl --user restart touchveil-daemon`.
 - **The overlay is on the wrong monitor:** set `monitor = "..."` under `[overlay]`
   (`hyprctl monitors`) and restart the overlay.
-- **Touches are rotated:** set `rotate = 90` (or `180`, `270`) at the top of the config.
-
+- **Touches are rotated:** set `rotate = 90` (or `180`, `270`) at the top of the config and run
+  `systemctl --user restart touchveil-daemon`.
+- **The mirror does not open:** set the monitor, see [Set up the mirror](#set-up-the-mirror).
+- **Touches in the mirror do nothing or land on another monitor:** a note at the bottom of the
+  mirror says what is wrong.
+  - *no virtual touchscreen*: `journalctl --user -u touchveil-daemon` has the reason; run
+    `./install.sh` again if access to `/dev/uinput` is missing.
+  - *Hyprland did not bind them*: run `touchveil-overlay` in a terminal to see Hyprland's
+    answer, or bind the device yourself in `hyprland.lua` and set `bind = false` under
+    `[mirror]`: `hl.device({ name = "touchveil-mirror-dp-1", output = "DP-1", transform = 0 })`.
+  - No note: the app may ignore touch; try `input = "pointer"` under `[mirror]`.
 - **An app is missing in the gallery:** its desktop entry has `NoDisplay=true`, is
   limited to other desktops (`OnlyShowIn`), or its `TryExec` program is not installed.
 - **"Layout not saved":** the config changed on disk while the editor was open (edit it
@@ -260,8 +290,10 @@ gst-launch-1.0 videotestsrc ! pipewiresink mode=provide \
 How a program of your own takes touches on its stream (`touchveil.input`), and how it
 becomes a touch app, is in [DEV.md](Touchveil/DEV.md#streams).
 
-Logs: `journalctl --user -u touchveil-daemon -f` for the service; run `touchveil-overlay`
-in a terminal for the overlay.
+Logs: *Show log* in the tray opens the overlay's messages since its start, the service's
+last ones and those of the overlay's run before (e.g. after a crash) in your text editor.
+The overlay's are in `~/.local/state/touchveil/`; the service's:
+`journalctl --user -u touchveil-daemon -f`.
 
 ## Development
 

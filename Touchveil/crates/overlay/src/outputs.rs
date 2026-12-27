@@ -140,6 +140,12 @@ impl Watch {
     }
 }
 
+/// Names of all monitors, in the compositor's order.
+pub fn names() -> Result<Vec<String>, String> {
+    let w = Watch::connect()?;
+    Ok(w.state.outputs.into_iter().filter_map(|o| o.name).collect())
+}
+
 /// Picks the monitor like `choose`, but when it is not there (yet), waits until it is
 /// plugged in instead of failing and tells `waiting` why. Also returns the
 /// connection it waited on, for [`on_removal`].

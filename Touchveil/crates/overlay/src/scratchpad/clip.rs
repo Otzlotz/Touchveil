@@ -1,4 +1,4 @@
-//! The clipboard for the scratchpad, without keyboard focus: through the data-control
+//! The clipboard for the scratchpad and other text fields, without keyboard focus: through the data-control
 //! protocols (ext-data-control-v1, or wlr-data-control-v1), which Hyprland and Sway offer.
 //! Reading runs in a thread, since the app that copied has to send the data; a copy is
 //! served by a thread of its own until something else takes the clipboard.
@@ -169,6 +169,15 @@ pub fn clean_text(s: &str) -> String {
     out
 }
 
+/// Text for a field of one line: its lines and tabs become spaces.
+pub fn one_line(s: &str) -> String {
+    s.split(['\n', '\r', '\t'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +195,7 @@ mod tests {
             Some("/tmp/a.png".into())
         );
         assert_eq!(file_from_uri_list("https://example.org/a.png"), None);
+        assert_eq!(one_line(" My\r\n\n  new\tname \n"), "My new name");
         assert_eq!(percent_decode("%C3%A4%2"), "ä%2");
     }
 }

@@ -1,10 +1,12 @@
-//! GPU buffers for GPU surfaces: a small ring of linear RGBA DMA-BUFs that the program
-//! renders into (e.g. as an OpenGL framebuffer) and the PipeWire thread passes on.
+//! GPU buffers for GPU surfaces: a small ring of RGBA DMA-BUFs that the program renders
+//! into (e.g. as an OpenGL framebuffer) and the PipeWire thread passes on.
 //!
 //! The buffers come from GBM (libgbm, loaded at runtime, so programs that only send
 //! RGBA from the CPU need no GPU library) on a DRM render node: `TOUCHVEIL_RENDER_NODE`,
-//! or else the first one. Linear, so that every GPU can render into them and import
-//! them, and so that the CPU can read them when the consumer only takes shared memory.
+//! or else the first one. Linear where the GPU can render into such buffers: every GPU can
+//! import them, and the CPU can read them when the consumer only takes shared memory.
+//! NVIDIA's driver cannot; there they are tiled, with the modifier the driver picks, and
+//! `readback.rs` reads them.
 //!
 //! `TOUCHVEIL_SDK_DMABUF=memfd` uses plain memory files instead; only for tests with
 //! Mesa's software renderer, which imports them like DMA-BUFs.
@@ -35,7 +37,7 @@ pub struct Bo {
     pub fd: OwnedFd,
     pub stride: u32,
     pub offset: u32,
-    /// Bytes from the start of the file to the end of the picture.
+    /// Bytes from the start of the file to the end of the picture (tiled: of the file).
     pub size: usize,
     pub modifier: u64,
 }
@@ -81,17 +83,17 @@ type BoGetU32 = unsafe extern "C" fn(*mut c_void) -> u32;
 type BoGetOffset = unsafe extern "C" fn(*mut c_void, c_int) -> u32;
 type BoGetModifier = unsafe extern "C" fn(*mut c_void) -> u64;
 
-unsafe fn sym<T: Copy>(lib: *mut c_void, name: &CStr) -> Result<T, String> {
+pub unsafe fn sym<T: Copy>(lib: *mut c_void, name: &CStr) -> Result<T, String> {
     let p = libc::dlsym(lib, name.as_ptr());
     if p.is_null() {
-        return Err(format!("libgbm: {} missing", name.to_string_lossy()));
+        return Err(format!("{} missing", name.to_string_lossy()));
     }
     Ok(std::mem::transmute_copy::<*mut c_void, T>(&p))
 }
 
 /// A GBM device; the buffers it made stay valid after it is gone (their DMA-BUF file
 /// descriptors keep them).
-struct Gbm {
+pub struct Gbm {
     _node: File,
     device: *mut c_void,
     destroy_device: DeviceDestroy,
@@ -123,7 +125,7 @@ fn render_nodes() -> Result<Vec<PathBuf>, String> {
 }
 
 impl Gbm {
-    fn open() -> Result<Self, String> {
+    pub fn open() -> Result<Self, String> {
         let lib =
             unsafe { libc::dlopen(c"libgbm.so.1".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if lib.is_null() {
@@ -156,16 +158,21 @@ impl Gbm {
         Err("no usable DRM render node".into())
     }
 
-    /// A linear RGBA buffer to render into.
-    fn bo(&self, width: u32, height: u32) -> Result<Bo, String> {
+    /// The `gbm_device`, valid as long as `self`.
+    pub fn raw_device(&self) -> *mut c_void {
+        self.device
+    }
+
+    /// An RGBA buffer to render into: linear, or tiled if the GPU cannot do that.
+    pub fn bo(&self, width: u32, height: u32) -> Result<Bo, String> {
         unsafe {
-            let bo = (self.bo_create)(
-                self.device,
-                width,
-                height,
-                FOURCC_ABGR8888,
-                GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR,
-            );
+            let create =
+                |usage| (self.bo_create)(self.device, width, height, FOURCC_ABGR8888, usage);
+            let mut bo = create(GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
+            let linear = !bo.is_null();
+            if !linear {
+                bo = create(GBM_BO_USE_RENDERING);
+            }
             if bo.is_null() {
                 return Err(format!("gbm_bo_create {width}x{height} failed"));
             }
@@ -177,17 +184,25 @@ impl Gbm {
                 if fd < 0 {
                     return Err("gbm_bo_get_fd failed".into());
                 }
+                let fd = OwnedFd::from_raw_fd(fd);
                 let stride = (self.bo_get_stride)(bo);
                 let offset = (self.bo_get_offset)(bo, 0);
                 let modifier = match (self.bo_get_modifier)(bo) {
-                    MOD_INVALID => MOD_LINEAR,
+                    MOD_INVALID if linear => MOD_LINEAR,
+                    MOD_INVALID => return Err("tiled GPU buffer of an unknown layout".into()),
                     m => m,
                 };
+                let mut size = offset as usize + stride as usize * height as usize;
+                if modifier != MOD_LINEAR {
+                    // Tiles reach beyond the last row.
+                    let end = libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_END);
+                    size = size.max(usize::try_from(end).unwrap_or(0));
+                }
                 Ok(Bo {
-                    fd: OwnedFd::from_raw_fd(fd),
+                    fd,
                     stride,
                     offset,
-                    size: offset as usize + stride as usize * height as usize,
+                    size,
                     modifier,
                 })
             })();
@@ -211,7 +226,7 @@ const DMA_BUF_SYNC_READ: u64 = 1;
 const DMA_BUF_SYNC_START: u64 = 0;
 const DMA_BUF_SYNC_END: u64 = 4;
 
-/// A buffer mapped for reading (for consumers that only take shared memory).
+/// A linear buffer mapped for reading (for consumers that only take shared memory).
 pub struct Map {
     ptr: *mut c_void,
     len: usize,

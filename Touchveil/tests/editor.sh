@@ -12,9 +12,16 @@
 #   4. the handle at the panel's edge changes the panel size, ▦ the grid, ↶ undoes,
 #   5. "Done" writes all of it into the config (comments stay, a backup is kept),
 #   6. "Cancel" (tapped twice) throws changes away and writes nothing,
-#   7. a tap on an empty cell adds a widget there, its command typed with the keyboard,
+#      and Done after deleting a widget that was just added changes nothing either;
+#      looking at a text field is no change, typing into it is; a file changed by
+#      something else is not overwritten and the editor stays open,
+#   7. the sheet (types, properties) lies next to the panel and leaves the grid visible,
+#      a new widget is only a draft until "Add": Discard and Back take it out again, a tap
+#      on an empty cell moves it, "Add" refuses an incomplete one; its command is typed
+#      with the keyboard, or pasted with Ctrl+V (lines of a command stay, a label gets one
+#      line),
 #   8. + Widget puts one at the first free place,
-#   9. Done does not save while a new widget is incomplete, and saves after undo,
+#   9. Done does not save while a widget is incomplete, and saves after undo,
 #   10. a button's form sets its icon, notes a low contrast (gone with another icon
 #      color), and sets the font size.
 # With a screenshot dir, the pictures of every step are kept there.
@@ -29,12 +36,14 @@ SHOTS=${2:-}
 [ -x "$BIN" ] || { echo "not found: $BIN (cargo build -p touchveil-overlay)"; exit 1; }
 python3 -I -c 'import PIL, tomllib' 2>/dev/null || { echo "needs python3 (3.11+) with Pillow"; exit 1; }
 command -v wtype >/dev/null || { echo "needs wtype"; exit 1; }
+command -v wl-copy >/dev/null || { echo "needs wl-copy (wl-clipboard)"; exit 1; }
 
 WORK=$(mktemp -d)
 [ -z "$SHOTS" ] && SHOTS="$WORK/shots"
 mkdir -p "$SHOTS" && SHOTS=$(realpath "$SHOTS")
 export XDG_RUNTIME_DIR="$WORK/run"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
+export XDG_STATE_HOME="$WORK/state"  # the log
 unset WAYLAND_DISPLAY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
 SOCK="$XDG_RUNTIME_DIR/touchveil.sock"
 CMDS="$WORK/commands"
@@ -120,12 +129,17 @@ x, y = {
     "grid": bar(2),
     "add": bar(3),
     "finish": bar(4),
-    # The sheet over the grid (editor_sheet.rs): Close, a type tile (a = number), the
-    # command box of a fresh display's form (below the error and the label).
-    "close": (px + pw - pad - 14 - 44, top + 14 + 22),
-    "tile": (px + pad + 14 + (a % 4) * ((pw - 2 * pad - 28 - 24) / 4 + 8) + (pw - 2 * pad - 28 - 24) / 8,
-             top + 14 + 44 + 8 + (a // 4) * 74 + 33),
-    "command": (px + pw / 2, top + 14 + 44 + 8 + 171),
+    # The sheet left of the panel (editor_sheet.rs), for size 0.6: Close or Back, a type
+    # tile (a = number), Discard and Add of a new widget.
+    "close": (456, 48),
+    "tile": (100 + (a % 3) * 156, 163 + (a // 3) * 74),
+    "discard": (100, 752),
+    "keep": (412, 752),
+    # The command's box of a fresh button or display (below the note and the error).
+    "command": (256, 302),
+    # The label's and the command's box in the form of a complete widget.
+    "label": (256, 128),
+    "command2": (256, 219),
     # The grid popup below ▦: "+" of the columns.
     "cols+": (px + menu_x + menu_w - gap - 33, pad + header + gap + gap + 33),
 }[what]
@@ -336,15 +350,119 @@ cmp -s "$WORK/saved.toml" "$CFG" || fail "Cancel changed the config"
 [ "$(blue 10-cancelled $((W * 4 / 10 + 20)) 100 $W $H)" -lt 200 ] || fail "still editing after Cancel"
 echo "ok: Cancel writes nothing"
 
-# 7. A tap on an empty cell offers the types; a display goes there, incomplete (red)
-#    until its command is typed with the keyboard.
+# 6b. A new widget deleted again before Done leaves the file as it was; the overlay goes
+#     on (it used to crash: the file had not changed, so nothing reset the widgets).
+tap $(at edit)
+tap $(at center 1 1)
+tap $(at tile 7)
+tap $(at keep)
+shot 10b-new-widget
+[ "$(blue 10b-new-widget $((W * 4 / 10 + 20)) 100 $W $H)" -gt 2000 ] || fail "not editing"
+tap $(at delete 1 1)
+shot 10c-new-deleted
+tap $(at finish)
+sleep 0.5
+shot 10d-done
+if grep -q "panicked" "$WORK/overlay.log"; then fail "crashed on Done after deleting a new widget"; fi
+cmp -s "$WORK/saved.toml" "$CFG" || fail "a new widget deleted again changed the config"
+[ "$(blue 10d-done $((W * 4 / 10 + 20)) 100 $W $H)" -lt 200 ] || fail "still editing after Done"
+echo "ok: a new widget deleted again, then Done"
+
+# The toolbar with its blue "Done" is there only while editing.
+editing() {
+    shot "$1"
+    [ "$(blue "$1" $((W * 4 / 10)) 24 $W 90)" -gt 2000 ]
+}
+
+# 6c. A text field that was only looked at is no change: Cancel leaves at once. Text typed
+#     into it is one, also while the field is still open: Cancel asks first.
+tap $(at edit)
+tap $(at center 1 3)
+tap $(at label)
+tap $(at close)
+editing 10e-looked || fail "not editing"
+tap $(at cancel)
+sleep 0.4
+if editing 10f-left; then fail "Cancel asks although nothing changed"; fi
+tap $(at edit)
+tap $(at center 1 3)
+tap $(at label)
+sleep 0.3
+wtype -k Shift_L -s 300 "typed"
+sleep 0.5
+tap $(at cancel)
+editing 10g-asks || fail "Cancel threw typed text away without asking"
+tap $(at cancel)
+sleep 0.4
+if editing 10h-left; then fail "still editing after the second Cancel"; fi
+cmp -s "$WORK/saved.toml" "$CFG" || fail "Cancel after typing changed the config"
+echo "ok: only real changes make Cancel ask"
+
+# 6d. Something else changed the file: Done writes nothing and keeps the changes open.
+tap $(at edit)
+tap $(at delete 1 3)
+echo "# from elsewhere" >>"$CFG"
+cp "$CFG" "$WORK/elsewhere.toml"
+tap $(at finish)
+sleep 0.5
+editing 10i-not-saved || fail "the editor threw the changes away when saving failed"
+cmp -s "$WORK/elsewhere.toml" "$CFG" || fail "overwrote a file changed by something else"
+tap $(at cancel)
+tap $(at cancel)
+sleep 0.4
+if editing 10j-left; then fail "still editing after a failed Done and Cancel"; fi
+cp "$WORK/saved.toml" "$CFG"
+echo "ok: a failed Done keeps the editor open"
+
+# 7. A tap on an empty cell offers the types next to the panel, the grid stays visible.
+#    A display goes there as a draft, incomplete (red) until its command is typed.
+# Not the sheet's color but a tile of the grid: the place of the widget at 3,1 (Alpha).
+grid_visible() {
+    read -r gx gy < <(at resize 4 1)
+    [ "$(blue "$1" $((gx - 14)) $((gy - 14)) $((gx + 14)) $((gy + 14)))" -gt 300 ]
+}
+# Blue pixels in the cell $2,$3 of picture $1: the mark of what the sheet is about.
+marked() {
+    read -r mx my < <(at center "$2" "$3")
+    [ "$(blue "$1" $((mx - 90)) $((my - 55)) $((mx + 90)) $((my + 55)))" -gt 500 ]
+}
 tap $(at edit)
 tap $(at center 1 1)
 shot 11-add
+grid_visible 11-add || fail "the sheet covers the grid"
+marked 11-add 1 1 || fail "the tapped cell is not marked"
 tap $(at tile 4)
 sleep 0.3
 shot 12-new-display
-[ "$(red 12-new-display $((W * 4 / 10)) 100 $W $H)" -gt 100 ] || fail "no error shown for an empty command"
+[ "$(red 12-new-display 0 100 500 400)" -gt 100 ] || fail "no error shown for an empty command"
+marked 12-new-display 1 1 || fail "the new widget is not shown in the grid"
+# Done does nothing yet, Add refuses, a tap on an empty cell moves the draft.
+tap $(at finish)
+tap $(at keep)
+tap $(at center 1 6)
+shot 12b-draft-moved
+marked 12b-draft-moved 1 6 || fail "a tap on an empty cell does not move the new widget"
+if marked 12b-draft-moved 1 1; then fail "the new widget is still at its old place"; fi
+# Back offers the types again for that cell; Close adds nothing.
+tap $(at close)
+shot 12c-back
+marked 12c-back 1 6 || fail "Back forgot the cell"
+tap $(at close)
+shot 12d-closed
+if marked 12d-closed 1 6; then fail "a widget was added without Add"; fi
+# Discard neither, and it leaves no change behind: Cancel does not ask.
+tap $(at center 1 1)
+tap $(at tile 4)
+tap $(at discard)
+tap $(at cancel)
+sleep 0.4
+if editing 12e-left; then fail "a discarded widget counts as a change"; fi
+cmp -s "$WORK/saved.toml" "$CFG" || fail "a widget without Add changed the config"
+echo "ok: a new widget is only a draft until Add"
+
+tap $(at edit)
+tap $(at center 1 1)
+tap $(at tile 4)
 tap $(at command)
 sleep 0.3
 # One wtype call: each call brings its own keymap. The first key only wakes it up;
@@ -352,22 +470,42 @@ sleep 0.3
 wtype -k Shift_L -s 300 "echo hi" -k Return
 sleep 0.5
 shot 13-typed
-tap $(at close)
+tap $(at keep)
 echo "ok: a new display, its command typed"
+
+# 7b. Ctrl+V: into the command after "echo hi", and into the label.
+paste() {
+    printf "%s" "$1" | wl-copy
+    sleep 0.3
+    wtype -k Shift_L -s 300 -M ctrl v -m ctrl -s 700 -k Return
+    sleep 0.5
+}
+tap $(at center 1 1)
+tap $(at label)
+sleep 0.3
+paste $' pasted\nname\n'
+tap $(at command2)
+sleep 0.3
+paste $'; echo a\necho b\n'
+shot 13b-pasted
+tap $(at close)
+echo "ok: Ctrl+V pastes into a label and a command (see the file at the end)"
 
 # 8. + Widget puts a switch at the first free place; its cases are in the form.
 tap $(at add)
 tap $(at tile 2)
 sleep 0.3
 shot 14-switch
-read -r sx sy < <(at center 2 4)
-drag "$sx" $((sy + 100)) "$sx" $((sy - 250))
+drag 250 600 250 250
 shot 15-switch-cases
-tap $(at close)
+tap $(at keep)
 
 # 9. An incomplete widget keeps Done from saving: its form opens instead.
-tap $(at add)
-tap $(at tile 0)
+tap $(at center 3 1)
+tap $(at command2)
+sleep 0.3
+wtype -k Shift_L -s 300 -k BackSpace -k BackSpace -k BackSpace -k BackSpace -k Return
+sleep 0.5
 tap $(at close)
 cp "$CFG" "$WORK/before-done.toml"
 tap $(at finish)
@@ -378,12 +516,12 @@ tap $(at undo)
 tap $(at finish)
 sleep 0.5
 shot 17-saved
-[ "$(cfg "[(w['type'], w.get('exec'), w['col'], w['row'], w.get('w', 1)) for w in c['widget'] if w['type'] == 'display' and w['label'] == 'Display']")" = \
-    "[('display', 'echo hi', 1, 1, 2)]" ] || fail "new display: $(cat "$CFG")"
+[ "$(cfg "[(w['label'], w.get('exec'), w['col'], w['row'], w.get('w', 1)) for w in c['widget'] if w['type'] == 'display' and w['label'] != 'Clock']")" = \
+    "[('Displaypasted name', 'echo hi; echo a\\necho b', 1, 1, 2)]" ] || fail "new display: $(cat "$CFG")"
 [ "$(cfg "[(len(w['cases']), w['row'], w['w']) for w in c['widget'] if w['type'] == 'switch']")" = "[(2, 2, 4)]" ] ||
     fail "new switch: $(cat "$CFG")"
-[ "$(cfg "len([w for w in c['widget'] if w['type'] == 'button' and w['label'] == 'Button'])")" = "0" ] ||
-    fail "the undone button was saved"
+[ "$(cfg "[w['exec'] for w in c['widget'] if w['label'] == 'Alpha']")" = "['true']" ] ||
+    fail "the undone command was saved"
 grep -q '^cases = \[$' "$CFG" || fail "cases not one per line: $(cat "$CFG")"
 echo "ok: Done refuses incomplete widgets, then saves the new ones"
 
@@ -398,7 +536,7 @@ sleep 0.3
 wtype -k Shift_L -s 300 "true" -k Return
 sleep 0.5
 # The icon's box, a note about its contrast, its color, and the + of the font size (first + takes the default, 22).
-tap 968 475
+tap 256 455
 sleep 0.3
 wtype -k Shift_L -s 300 "test-dark" -k Return
 sleep 0.5
@@ -408,19 +546,19 @@ note() {
     python3 -I - "$SHOTS/$1.png" <<'EOF'
 import sys
 from PIL import Image
-im = Image.open(sys.argv[1]).convert("RGB").crop((550, 515, 1240, 550))
+im = Image.open(sys.argv[1]).convert("RGB").crop((20, 495, 490, 530))
 print(sum(r > 230 and 180 < g < 225 and b < 130 for r, g, b in im.getdata()))
 EOF
 }
 [ "$(note 19-low-contrast)" -gt 100 ] || fail "no note about the dark icon's contrast"
 # The first color (the text's) makes it readable: the note goes, the fields move up.
-tap 608 625
+tap 84 605
 shot 20-icon-color
 [ "$(note 20-icon-color)" -lt 20 ] || fail "the note stays with a light icon"
-tap 1220 621
-tap 1220 621
+tap 463 601
+tap 463 601
 shot 21-font-size
-tap $(at close)
+tap $(at keep)
 tap $(at finish)
 sleep 0.5
 [ "$(cfg "[(w['exec'], w['icon'], w['icon_color'], w['font_size']) for w in c['widget'] if w['type'] == 'button' and w['label'] == 'Button']")" = \

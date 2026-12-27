@@ -52,7 +52,8 @@ impl Bar {
     /// A bar along the bottom (or `top`) edge with `n` cards (16:9) in one row, centered
     /// if they fit, otherwise scrolled by `scroll`.
     fn compute(win: (f32, f32), pad: f32, label_h: f32, n: usize, scroll: f32, top: bool) -> Self {
-        let h = (win.1 * 0.45).clamp(label_h + 2.0 * pad + 60.0, 360.0);
+        // Large paddings and names may need more than the usual maximum.
+        let h = (win.1 * 0.45).min(360.0).max(label_h + 2.0 * pad + 60.0);
         let h = h.min(win.1).round();
         let frame = Rect {
             x: 0.0,
@@ -477,6 +478,12 @@ mod tests {
         // Names belong to their cards, the gaps to none.
         assert_eq!(b.card_at(first.x + 5.0, first.y + first.h + 10.0), Some(0));
         assert_eq!(b.card_at(first.x + first.w + 5.0, first.y + 5.0), None);
+    }
+
+    #[test]
+    fn large_paddings_fit_a_small_window() {
+        let b = Bar::compute((640.0, 360.0), 300.0, 96.0, 3, 0.0, false);
+        assert_eq!((b.frame.y, b.frame.h), (0.0, 360.0));
     }
 
     #[test]

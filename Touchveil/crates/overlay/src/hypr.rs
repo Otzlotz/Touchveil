@@ -16,6 +16,8 @@
 //! behind the overlay's surface wherever it is not almost transparent, so the open panel
 //! sits in front of a frosted desktop.
 
+use crate::app::Msg;
+use layer_shika::calloop::channel::Sender;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -47,8 +49,8 @@ pub struct Binder {
 }
 
 impl Binder {
-    /// `None` outside of Hyprland.
-    pub fn spawn() -> Option<Self> {
+    /// `None` outside of Hyprland. Tells `tx` for each mirror device whether it is bound.
+    pub fn spawn(tx: Sender<Msg>) -> Option<Self> {
         let dir = socket_dir()?;
         let wanted = Arc::new(Mutex::new(Wanted::default()));
         let w = wanted.clone();
@@ -66,14 +68,19 @@ impl Binder {
             };
             let name = hypr_device_name(TOUCHSCREEN_DEVICE_NAME);
             match &touchscreen {
-                Some(output) => bind(&sock, &name, output),
+                Some(output) => {
+                    bind(&sock, &name, output);
+                }
                 // An empty output means "not bound" to Hyprland.
-                None if unbind => bind(&sock, &name, ""),
+                None if unbind => {
+                    bind(&sock, &name, "");
+                }
                 None => {}
             }
             for output in &outputs {
                 let name = mirror_device_hypr_name(output);
-                bind(&sock, &name, output);
+                let bound = bind(&sock, &name, output);
+                let _ = tx.send(Msg::MirrorBound(output.clone(), bound));
                 untransform(&sock, &name);
             }
             if let Some(on) = veil {
@@ -144,24 +151,25 @@ fn listen_reloads(path: &PathBuf, wanted: &Mutex<Wanted>, worker: &std::thread::
     }
 }
 
-/// Binds the device `name` (Hyprland's spelling) to the monitor `output`.
-fn bind(sock: &PathBuf, name: &str, output: &str) {
+/// Binds the device `name` (Hyprland's spelling) to the monitor `output`; returns whether
+/// Hyprland took it.
+fn bind(sock: &PathBuf, name: &str, output: &str) -> bool {
     let lua = format!(
         "eval hl.device({{ name = {}, output = {} }})",
         lua_string(name),
         lua_string(output)
     );
     let reply = match request(sock, &lua) {
-        Ok(r) if r.trim() == "ok" => return,
+        Ok(r) if r.trim() == "ok" => return true,
         Ok(r) => r,
         Err(e) => {
             eprintln!("Binding {name} to {output}: {e}");
-            return;
+            return false;
         }
     };
     // Hyprland before the Lua config.
     match request(sock, &format!("keyword device[{name}]:output {output}")) {
-        Ok(r) if r.trim() == "ok" => {}
+        Ok(r) if r.trim() == "ok" => return true,
         Ok(old) => eprintln!(
             "Binding {name} to {output} failed: {} / {}",
             reply.trim(),
@@ -169,6 +177,7 @@ fn bind(sock: &PathBuf, name: &str, output: &str) {
         ),
         Err(e) => eprintln!("Binding {name} to {output}: {e}"),
     }
+    false
 }
 
 /// Sets the device's own `transform` to 0. Touches on the mirror already arrive in the

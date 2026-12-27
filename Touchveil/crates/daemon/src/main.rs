@@ -8,7 +8,7 @@ mod gestures;
 mod router;
 mod server;
 
-use config::Config;
+use config::ConfigFile;
 use filter::Filter;
 use std::io::{self, ErrorKind};
 use std::os::unix::net::UnixListener;
@@ -36,7 +36,8 @@ fn run() -> io::Result<()> {
             _ => eprintln!("unknown argument: {a}"),
         }
     }
-    let mut cfg = Config::load(cfg_path).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+    let mut file =
+        ConfigFile::load(cfg_path).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
     if let Some(d) = dev_override {
         if d.trim().is_empty() {
             return Err(io::Error::new(
@@ -44,12 +45,12 @@ fn run() -> io::Result<()> {
                 "--device must not be empty",
             ));
         }
-        cfg.device = Some(d);
+        file.cfg.device = Some(d);
     }
 
     // If a daemon is already running, do not take over its socket. A lock file instead of a
     // test connect, because the running daemon treats every connection as a new overlay.
-    let sock_path = cfg.socket_path();
+    let sock_path = file.cfg.socket_path();
     let Some(_lock) = touchveil_common::lock_instance(&sock_path.with_extension("lock"))? else {
         eprintln!(
             "touchveil-daemon is already running ({}).",
@@ -58,7 +59,8 @@ fn run() -> io::Result<()> {
         return Ok(());
     };
 
-    let filter = cfg
+    let filter = file
+        .cfg
         .device
         .as_deref()
         .map(Filter::parse)
@@ -71,19 +73,21 @@ fn run() -> io::Result<()> {
 
     // If the touchscreen is missing or gets unplugged, wait instead of exiting: as a
     // service the daemon would otherwise be restarted endlessly.
-    let mut client = None;
+    let mut link = server::Link::default();
     loop {
         let (path, dev) = server::wait_for_device(
             filter.as_ref(),
-            cfg.device.as_deref(),
+            file.cfg.device.as_deref(),
             &listener,
-            &mut client,
+            &mut link,
         )?;
         eprintln!(
             "Touch device: {} ({})",
             dev.name().unwrap_or("?"),
             path.display()
         );
-        server::serve(&cfg, dev, &listener, &mut client)?;
+        // Nobody listened to the overlay's `reload` while waiting.
+        file.refresh();
+        server::serve(&mut file, dev, &listener, &mut link)?;
     }
 }

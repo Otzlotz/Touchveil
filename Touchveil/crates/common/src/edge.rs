@@ -39,6 +39,22 @@ pub enum Side {
     Bottom,
 }
 
+impl std::fmt::Display for Edge {
+    /// In words, e.g. "left edge" or "top left corner".
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Edge::Left => "left edge",
+            Edge::Right => "right edge",
+            Edge::Top => "top edge",
+            Edge::Bottom => "bottom edge",
+            Edge::TopLeft => "top left corner",
+            Edge::TopRight => "top right corner",
+            Edge::BottomLeft => "bottom left corner",
+            Edge::BottomRight => "bottom right corner",
+        })
+    }
+}
+
 impl Edge {
     /// For corners, the panel slides in from the horizontal side of the corner.
     pub fn side(self) -> Side {

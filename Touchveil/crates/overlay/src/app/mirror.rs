@@ -7,9 +7,20 @@ use crate::mirror::{Picture, Request};
 use crate::motion::{self, Ease, Fling};
 use layer_shika::slint::{ComponentHandle, Image};
 use layer_shika::slint_interpreter::Value;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 use touchveil_common::{MirrorMap, ToDaemon, ToOverlay};
+
+/// What keeps touches on the mirror from arriving at the shown monitor.
+#[derive(Default)]
+pub(super) struct Trouble {
+    /// The daemon has no mirror device for the monitor shown now.
+    no_device: bool,
+    /// Monitors whose mirror device Hyprland did not bind.
+    unbound: BTreeSet<String>,
+    /// The virtual pointer cannot be used (pointer mode).
+    no_pointer: bool,
+}
 
 impl Overlay {
     /// `direct`: opened by the mirror gesture or the tray instead of from the panel.
@@ -52,9 +63,67 @@ impl Overlay {
         );
         self.set("mirror-has-frame", Value::Bool(false));
         self.set("mirror-name", Value::String(output.clone().into()));
+        self.mirror_trouble.no_device = false; // the daemon says so again
         self.mirror_output = Some(output);
         self.mirror_bar();
         self.mirror.start(request);
+    }
+
+    /// The daemon cannot pass touches on to the monitor shown now.
+    pub(super) fn mirror_no_touch(&mut self) {
+        self.mirror_trouble.no_device = true;
+        self.touch_note_changed();
+    }
+
+    /// Hyprland bound the mirror device of `output`, or did not.
+    pub(super) fn mirror_bound(&mut self, output: String, ok: bool) {
+        let unbound = &mut self.mirror_trouble.unbound;
+        let changed = if ok {
+            unbound.remove(&output)
+        } else {
+            unbound.insert(output)
+        };
+        if changed {
+            self.touch_note_changed();
+        }
+    }
+
+    fn touch_note_changed(&self) {
+        if self.mirror_on {
+            self.mirror_bar();
+        }
+    }
+
+    /// The note at the bottom of the mirror when touches do not arrive as they should.
+    pub(super) fn touch_note(&self) -> String {
+        let t = &self.mirror_trouble;
+        let m = &self.cfg.mirror;
+        let name = self.mirror_output.as_deref().unwrap_or_default();
+        if m.input == crate::config::Input::Pointer {
+            return if t.no_pointer {
+                "View only: the virtual pointer does not work here.".into()
+            } else {
+                String::new()
+            };
+        }
+        if t.no_device {
+            format!("View only: no virtual touchscreen for {name} (see Troubleshooting).")
+        } else if m.bind && t.unbound.contains(name) {
+            format!(
+                "Touches may land on another monitor: Hyprland did not bind them to {name} \
+                 (see Troubleshooting)."
+            )
+        } else {
+            String::new()
+        }
+    }
+
+    /// Whether the virtual pointer works, as the last try showed.
+    fn pointer_works(&mut self, ok: bool) {
+        if self.mirror_trouble.no_pointer == ok {
+            self.mirror_trouble.no_pointer = !ok;
+            self.touch_note_changed();
+        }
     }
 
     /// Shows the next (`step` 1) or previous (-1) monitor of `[mirror] outputs`.
@@ -256,6 +325,7 @@ impl Overlay {
                 Ok(p) => self.vpointer = Some(p),
                 Err(e) => {
                     eprintln!("{e}");
+                    self.pointer_works(false);
                     return;
                 }
             }
@@ -273,6 +343,9 @@ impl Overlay {
         if let Err(e) = r {
             eprintln!("{e}");
             self.vpointer = None; // reconnect next time
+            self.pointer_works(false);
+        } else {
+            self.pointer_works(true);
         }
     }
 

@@ -150,26 +150,27 @@ impl Crop {
             (w[0] - from[0]) / self.full[2].max(1e-4),
             (w[1] - from[1]) / self.full[3].max(1e-4),
         );
-        let min_w = (MIN_SIDE / view.scale / self.full[2].max(1e-4)).min(1.0);
-        let min_h = (MIN_SIDE / view.scale / self.full[3].max(1e-4)).min(1.0);
         let [sx, sy, sw, sh] = start;
+        // Zoomed out, the frame may already be smaller than MIN_SIDE: then it can only grow.
+        let min_w = (MIN_SIDE / view.scale / self.full[2].max(1e-4)).min(sw);
+        let min_h = (MIN_SIDE / view.scale / self.full[3].max(1e-4)).min(sh);
         let (mut x0, mut y0, mut x1, mut y1) = (sx, sy, sx + sw, sy + sh);
         if g == Grip::default() {
-            let dx = dx.clamp(-x0, 1.0 - x1);
-            let dy = dy.clamp(-y0, 1.0 - y1);
+            let dx = dx.min(1.0 - x1).max(-x0);
+            let dy = dy.min(1.0 - y1).max(-y0);
             (x0, x1, y0, y1) = (x0 + dx, x1 + dx, y0 + dy, y1 + dy);
         } else {
             if g.left {
-                x0 = (x0 + dx).clamp(0.0, x1 - min_w);
+                x0 = (x0 + dx).min(x1 - min_w).max(0.0);
             }
             if g.right {
-                x1 = (x1 + dx).clamp(x0 + min_w, 1.0);
+                x1 = (x1 + dx).max(x0 + min_w).min(1.0);
             }
             if g.top {
-                y0 = (y0 + dy).clamp(0.0, y1 - min_h);
+                y0 = (y0 + dy).min(y1 - min_h).max(0.0);
             }
             if g.bottom {
-                y1 = (y1 + dy).clamp(y0 + min_h, 1.0);
+                y1 = (y1 + dy).max(y0 + min_h).min(1.0);
             }
         }
         self.sel = [x0, y0, x1 - x0, y1 - y0];
@@ -397,6 +398,26 @@ mod tests {
         };
         assert!(near([at[0], at[1], w, h], [10.0, 20.0, 100.0, 50.0]));
         assert_eq!(crop, None);
+    }
+
+    #[test]
+    fn a_small_frame_can_be_moved_when_zoomed_out() {
+        let view = View {
+            scale: 0.2,
+            ..View::default()
+        };
+        let part = pic(Some([0.25, 0.25, 0.75, 0.75]));
+        for (gx, gy) in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)] {
+            for to in [-500.0, 500.0] {
+                let mut c = Crop::new(0, &part).unwrap();
+                let f = c.frame(view);
+                assert!(c.down(1, f.x + f.w * gx, f.y + f.h * gy, view));
+                c.moved(1, to, to, view);
+                let [x, y, w, h] = c.sel;
+                assert!(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0, "{:?}", c.sel);
+                assert!(x + w <= 1.0 + 1e-5 && y + h <= 1.0 + 1e-5, "{:?}", c.sel);
+            }
+        }
     }
 
     #[test]

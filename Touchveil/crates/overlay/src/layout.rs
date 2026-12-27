@@ -45,6 +45,11 @@ pub struct Layout {
     pub leave: Option<Rect>,
     /// Area of the widget grid.
     pub area: Rect,
+    /// The layout editor's sheet: beside the panel if the screen has room there, else in a
+    /// part of the grid's area.
+    pub sheet: Rect,
+    /// The grid's area while the sheet is open, never below it (see `open_sheet`).
+    pub sheet_grid: Rect,
     /// Size of one grid cell (without the gap).
     pub cell: (f32, f32),
     pub gap: f32,
@@ -61,6 +66,82 @@ pub struct Layout {
 
 /// Minimum size of the panel so that widgets stay usable.
 const MIN_PANEL: f32 = 320.0;
+
+/// Where the layout editor's sheet goes, and the grid's area while it is open (panel
+/// coordinates). `area` is the grid's usual area.
+fn sheet_places(
+    side: Side,
+    panel: Rect,
+    area: Rect,
+    win: (f32, f32),
+    font: f32,
+    gap: f32,
+) -> (Rect, Rect) {
+    let margin = gap.max(12.0);
+    match side {
+        Side::Right | Side::Left => {
+            let room = win.0 - panel.w - 2.0 * margin;
+            if room >= font * 17.0 {
+                let w = room.min(font * 34.0);
+                let x = if side == Side::Right {
+                    -margin - w
+                } else {
+                    panel.w + margin
+                };
+                let h = (panel.h - 2.0 * margin).max(0.0);
+                return (Rect { x, y: margin, w, h }, area);
+            }
+        }
+        Side::Top | Side::Bottom => {
+            let room = win.1 - panel.h - 2.0 * margin;
+            if room >= font * 14.0 {
+                let w = (panel.w - 2.0 * margin).max(0.0).min(font * 46.0);
+                let h = room.min(font * 34.0);
+                let y = if side == Side::Bottom {
+                    -margin - h
+                } else {
+                    panel.h + margin
+                };
+                let x = (panel.w - w) / 2.0;
+                return (Rect { x, y, w, h }, area);
+            }
+        }
+    }
+    // No room beside the panel: the two share the grid's area.
+    if area.w > area.h {
+        let w = (area.w * 0.42).clamp(
+            (font * 17.0).min(area.w * 0.6),
+            (font * 34.0).max(area.w * 0.42),
+        );
+        let grid_w = (area.w - w - margin).max(0.0);
+        // On the inner side, where it also is when it fits beside the panel.
+        let left = side == Side::Right;
+        let sheet = Rect {
+            x: if left {
+                area.x
+            } else {
+                area.x + grid_w + margin
+            },
+            w,
+            ..area
+        };
+        let grid = Rect {
+            x: if left { area.x + w + margin } else { area.x },
+            w: grid_w,
+            ..area
+        };
+        (sheet, grid)
+    } else {
+        let h = area.h * 0.55;
+        let grid_h = (area.h - h - margin).max(0.0);
+        let sheet = Rect {
+            y: area.y + grid_h + margin,
+            h,
+            ..area
+        };
+        (sheet, Rect { h: grid_h, ..area })
+    }
+}
 
 impl Layout {
     pub fn compute(cfg: &Config, win_w: f32, win_h: f32) -> Self {
@@ -168,24 +249,7 @@ impl Layout {
             w: (panel_w - 2.0 * pad).max(0.0),
             h: (panel_h - top - pad).max(0.0),
         };
-        let (cols, rows) = (cfg.grid.columns as f32, cfg.grid.rows as f32);
-        let cell_w = ((area.w - gap * (cols - 1.0)) / cols).max(0.0);
-        let cell_h = ((area.h - gap * (rows - 1.0)) / rows).max(0.0);
-
-        let widgets = cfg
-            .widget
-            .iter()
-            .map(|w: &Widget| {
-                let (c, r) = ((w.col - 1) as f32, (w.row - 1) as f32);
-                let (sw, sh) = (w.w as f32, w.h as f32);
-                Rect {
-                    x: area.x + c * (cell_w + gap),
-                    y: area.y + r * (cell_h + gap),
-                    w: sw * cell_w + (sw - 1.0) * gap,
-                    h: sh * cell_h + (sh - 1.0) * gap,
-                }
-            })
-            .collect();
+        let (sheet, sheet_grid) = sheet_places(side, panel, area, (win_w, win_h), t.font_size, gap);
 
         let mirror_close = {
             let h = (t.font_size * 3.0).max(64.0);
@@ -219,7 +283,7 @@ impl Layout {
             }
         };
 
-        Self {
+        let mut l = Self {
             panel,
             slide,
             side,
@@ -228,14 +292,39 @@ impl Layout {
             edit,
             leave,
             area,
-            cell: (cell_w, cell_h),
+            sheet,
+            sheet_grid,
+            cell: (0.0, 0.0),
             gap,
-            widgets,
+            widgets: Vec::new(),
             mirror_close,
             mirror_switch,
             mirror_left: left_of(mirror_switch),
             mirror_left_alone: left_of(mirror_close),
-        }
+        };
+        l.fill_grid(cfg);
+        l
+    }
+
+    /// Lays out the cells and widgets in `area`.
+    fn fill_grid(&mut self, cfg: &Config) {
+        let (cols, rows) = (cfg.grid.columns as f32, cfg.grid.rows as f32);
+        let (area, gap) = (self.area, self.gap);
+        self.cell = (
+            ((area.w - gap * (cols - 1.0)) / cols).max(0.0),
+            ((area.h - gap * (rows - 1.0)) / rows).max(0.0),
+        );
+        self.widgets = cfg
+            .widget
+            .iter()
+            .map(|w: &Widget| self.place(w.col, w.row, w.w, w.h))
+            .collect();
+    }
+
+    /// Makes room for the layout editor's sheet: the whole grid stays visible next to it.
+    pub fn open_sheet(&mut self, cfg: &Config) {
+        self.area = self.sheet_grid;
+        self.fill_grid(cfg);
     }
 
     /// Window coordinates -> panel coordinates (open panel).
@@ -638,12 +727,46 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use touchveil_common::Edge;
 
     fn cfg(widgets: &str) -> Config {
         Config::parse(&format!(
             "[overlay]\nsize = 0.5\nclose_button = false\nedit_button = false\ntitle = \"\"\n[theme]\npadding = 10\ngap = 10\n[grid]\ncolumns = 2\nrows = 2\n{widgets}"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn the_editor_sheet_never_covers_the_grid() {
+        let apart = |a: &Rect, b: &Rect| {
+            a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+        };
+        for edge in [Edge::Right, Edge::Left, Edge::Top, Edge::Bottom] {
+            for size in [0.2, 0.45, 0.6, 0.8, 1.0] {
+                for (w, h) in [(1280.0, 800.0), (2560.0, 720.0), (800.0, 1280.0)] {
+                    let mut c = cfg("[[widget]]\ntype=\"button\"\nexec=\"x\"\ncol=2\nrow=2\n");
+                    c.gesture.edge = edge;
+                    c.overlay.size = size;
+                    let mut l = Layout::compute(&c, w, h);
+                    let full = l.area;
+                    l.open_sheet(&c);
+                    let at = format!("{edge:?} {size} {w}x{h}: {l:?}");
+                    assert!(apart(&l.sheet, &l.area), "{at}");
+                    assert!(l.sheet.w >= 150.0 && l.sheet.h >= 60.0, "{at}");
+                    assert!(l.cell.0 > 0.0 && l.cell.1 > 0.0, "{at}");
+                    // On the screen, and the grid keeps its size if the sheet is outside.
+                    let (x, y) = (l.sheet.x + l.panel.x, l.sheet.y + l.panel.y);
+                    assert!(x >= 0.0 && x + l.sheet.w <= w + 0.1, "{at}");
+                    assert!(y >= 0.0 && y + l.sheet.h <= h + 0.1, "{at}");
+                    let panel = Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        ..l.panel
+                    };
+                    assert_eq!(apart(&l.sheet, &panel), l.area == full, "{at}");
+                }
+            }
+        }
     }
 
     #[test]

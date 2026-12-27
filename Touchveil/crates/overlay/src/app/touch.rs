@@ -18,6 +18,9 @@ impl Overlay {
         if self.config_box.shown() {
             return Target::ConfigBox(self.config_box.hit(x, y));
         }
+        if self.mirror_box.shown() {
+            return Target::MirrorBox(self.mirror_box.hit(x, y));
+        }
         // Then the box that asks for a touch app.
         if self.tapps.asking() {
             return Target::TappAsk(self.tapp_hit(x, y));
@@ -154,6 +157,7 @@ impl Overlay {
             Target::Apps(hit) => self.apps_press(Some(hit)),
             Target::TappAsk(hit) => self.tapp_down(hit),
             Target::ConfigBox(hit) => self.config_box_press(Some(hit)),
+            Target::MirrorBox(hit) => self.mirror_box_press(Some(hit)),
             Target::Switcher { .. } => self.sw_down(x, y),
             _ => {}
         }
@@ -242,6 +246,10 @@ impl Overlay {
             Target::ConfigBox(hit) => {
                 let inside = self.config_box.hit(x, y) == hit;
                 self.config_box_press(inside.then_some(hit));
+            }
+            Target::MirrorBox(hit) => {
+                let inside = self.mirror_box.hit(x, y) == hit;
+                self.mirror_box_press(inside.then_some(hit));
             }
             Target::Switcher { .. } => self.sw_move(slot, x, y),
             Target::Outside | Target::None => {}
@@ -343,6 +351,7 @@ impl Overlay {
             Target::Warn(h) => self.warn_up(h, t.x, t.y),
             Target::TappAsk(hit) => self.tapp_up(hit, t.x, t.y),
             Target::ConfigBox(hit) => self.config_box_up(hit, t.x, t.y),
+            Target::MirrorBox(hit) => self.mirror_box_up(hit, t.x, t.y),
             target @ Target::Switcher { .. } => self.sw_up(target, t.x, t.y),
             Target::Outside | Target::None => {}
         }
@@ -392,6 +401,7 @@ impl Overlay {
         self.sov_release();
         self.tapp_release();
         self.config_box_press(None);
+        self.mirror_box_press(None);
         self.sw_release();
         self.touches.clear();
         self.pinch = None;

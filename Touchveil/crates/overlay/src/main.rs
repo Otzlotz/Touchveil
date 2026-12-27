@@ -21,6 +21,7 @@ mod icon;
 mod keyrepeat;
 mod layout;
 mod link;
+mod log;
 mod mirror;
 mod motion;
 mod open_config;
@@ -61,6 +62,7 @@ fn main() -> layer_shika::Result<()> {
     // `--screenshot [MONITOR]`: ask the running overlay for a screenshot, then quit.
     let mut screenshot: Option<Option<String>> = None;
     let mut update_config = false;
+    let mut logging = false;
     let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -71,6 +73,14 @@ fn main() -> layer_shika::Result<()> {
             "--screenshot" => {
                 let output = args.next_if(|n| !n.starts_with("--"));
                 screenshot = Some(output);
+            }
+            log::LOGGING => logging = true,
+            log::WRITE_LOG => {
+                if let Err(e) = log::write() {
+                    eprintln!("Log: {e}");
+                    std::process::exit(1);
+                }
+                return Ok(());
             }
             // Bring the explanations in config.toml up to date, then quit.
             "--update-config" => update_config = true,
@@ -128,6 +138,10 @@ fn main() -> layer_shika::Result<()> {
             std::process::exit(1);
         }
     };
+
+    if !logging {
+        log::start(watched.path.as_deref());
+    }
 
     let wanted = monitor.or_else(|| first.as_ref().ok()?.overlay.monitor.clone());
     // A monitor that is not plugged in yet is waited for (e.g. started with Hyprland before
@@ -244,7 +258,7 @@ const STUCK_AFTER_GONE: std::time::Duration = std::time::Duration::from_secs(3);
 const GUESSED_MONITOR: &str = "--guessed-monitor";
 
 /// Start this program over with the same arguments (same process, so the tray icon and
-/// the daemon connection go away and come back). The new start waits for `monitor`: it is
+/// the daemon connection go away and come back; the log goes on). The new start waits for `monitor`: it is
 /// passed on explicitly, so the overlay does not move to another monitor that happens to
 /// be the only one left (e.g. laptop lid closed at an external screen).
 pub fn restart(monitor: &outputs::Choice) -> ! {
@@ -277,7 +291,7 @@ fn restart_args(
     while let Some(a) = args.next() {
         if a == "--monitor" || a == GUESSED_MONITOR {
             args.next();
-        } else {
+        } else if a != log::LOGGING {
             out.push(a);
         }
     }
@@ -288,6 +302,7 @@ fn restart_args(
     };
     out.push(flag.into());
     out.push((&monitor.name).into());
+    out.push(log::LOGGING.into());
     out
 }
 
@@ -308,19 +323,22 @@ mod tests {
         };
         assert_eq!(
             super::restart_args(args(&["--socket", "/s"]), &on("eDP-1", false)),
-            args(&["--socket", "/s", "--monitor", "eDP-1"])
+            args(&["--socket", "/s", "--monitor", "eDP-1", "--logging"])
         );
         assert_eq!(
             super::restart_args(
                 args(&["--monitor", "DP-3", "--config", "c.toml"]),
                 &on("DP-3", false)
             ),
-            args(&["--config", "c.toml", "--monitor", "DP-3"])
+            args(&["--config", "c.toml", "--monitor", "DP-3", "--logging"])
         );
         // A guess stays one, also after several restarts.
         assert_eq!(
-            super::restart_args(args(&["--guessed-monitor", "DP-1"]), &on("DP-1", true)),
-            args(&["--guessed-monitor", "DP-1"])
+            super::restart_args(
+                args(&["--guessed-monitor", "DP-1", "--logging"]),
+                &on("DP-1", true)
+            ),
+            args(&["--guessed-monitor", "DP-1", "--logging"])
         );
     }
 

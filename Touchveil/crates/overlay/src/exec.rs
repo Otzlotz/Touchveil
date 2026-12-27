@@ -4,10 +4,10 @@
 //! group so that on timeout their children (pipelines, `&`) are killed too; a `kill` on
 //! `sh` alone would leave them running.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long to keep waiting for the end of the output after `sh` has exited. If a
@@ -91,12 +91,21 @@ fn run(cmd: &str, timeout: Duration, capture: bool) -> Output {
 
     // Read the output in its own thread: a full pipe must not block the command, and
     // background processes can delay the end of the output.
-    let (out_tx, out_rx) = mpsc::channel();
+    let (end_tx, end_rx) = mpsc::channel();
+    let out = Arc::new(Mutex::new(Vec::new()));
     if let Some(mut stdout) = child.stdout.take() {
+        let out = out.clone();
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stdout.read_to_end(&mut buf);
-            let _ = out_tx.send(buf);
+            let mut buf = [0u8; 4096];
+            loop {
+                match stdout.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => out.lock().unwrap().extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = end_tx.send(());
         });
     }
     let (done_tx, done_rx) = mpsc::channel();
@@ -119,11 +128,13 @@ fn run(cmd: &str, timeout: Duration, capture: bool) -> Output {
     };
     let text = if capture {
         let grace = left().min(OUTPUT_GRACE);
-        let buf = out_rx.recv_timeout(grace).unwrap_or_else(|_| {
-            // A background process keeps the output open: kill it, then read.
+        if end_rx.recv_timeout(grace).is_err() {
+            // A background process keeps the output open: kill it, then read. One that left
+            // the group (setsid) lives on; what it prints from now on is not waited for.
             kill_group(group);
-            out_rx.recv().unwrap_or_default()
-        });
+            let _ = end_rx.recv_timeout(OUTPUT_GRACE);
+        }
+        let buf = std::mem::take(&mut *out.lock().unwrap());
         String::from_utf8_lossy(&buf).trim().to_string()
     } else {
         String::new()
@@ -248,6 +259,14 @@ mod tests {
             !running("sleep 30.2"),
             "read commands leave no background processes behind"
         );
+    }
+
+    #[test]
+    fn a_detached_child_does_not_block_output() {
+        let t = Instant::now();
+        let r = output("setsid sleep 5.4 & echo now", Duration::from_secs(4));
+        assert_eq!(r, Output::Done(true, "now".into()));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     }
 
     #[test]

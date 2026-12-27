@@ -861,9 +861,9 @@ impl Overlay {
         self.set("mswitch-text", Value::String(text.into()));
         if !stream {
             let note = match self.ws.live {
-                None => "",
-                Some(p) if self.live_can_switch(p) => "View only. Switch to use it.",
-                Some(_) => "View only. Switching windows needs Hyprland.",
+                None => self.touch_note(),
+                Some(p) if self.live_can_switch(p) => "View only. Switch to use it.".into(),
+                Some(_) => "View only. Switching windows needs Hyprland.".into(),
             };
             self.set("mirror-note", Value::String(note.into()));
         }

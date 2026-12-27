@@ -1490,7 +1490,8 @@ export component Overlay inherits Window {
                 widget-color: root.widget-color;
             }
 
-            // Layout editor: where a dragged widget lands, above the other tiles.
+            // Layout editor: where a dragged widget lands, or what the sheet is about, above
+            // the other tiles.
             if root.edit-on && root.edit-ghost-on : Rectangle {
                 z: 2;
                 x: root.edit-ghost-x;
@@ -1543,7 +1544,7 @@ export component Overlay inherits Window {
                     }
                 }
             }
-            // Layout editor: the sheet over the grid (new widget, properties).
+            // Layout editor: the sheet (new widget, properties), beside the panel if there is room.
             if root.edit-on && root.edit-sheet-on : Rectangle {
                 z: 3;
                 Rectangle {
@@ -1600,7 +1601,7 @@ export component Overlay inherits Window {
     }
 
     // Layout editor: handle at the panel's inner edge that changes the panel size.
-    if root.edit-on && root.panel-shown > 0.99 && !root.ws-on && !root.pad-on && !root.st-on && !root.vol-on && !root.sw-alone : Rectangle {
+    if root.edit-on && !root.edit-sheet-on && root.panel-shown > 0.99 && !root.ws-on && !root.pad-on && !root.st-on && !root.vol-on && !root.sw-alone : Rectangle {
         x: root.edit-handle-x;
         y: root.edit-handle-y;
         width: root.edit-handle-w;

@@ -6,13 +6,14 @@
 //! which copies the newest frame into a buffer. When a consumer (Touchveil) starts
 //! streaming, the last frame is sent again, so a picture that rarely changes still shows.
 //!
-//! A GPU surface (`setup.gpu`) offers its ring of linear DMA-BUFs first and shared
+//! A GPU surface (`setup.gpu`) offers its ring of DMA-BUFs first and shared
 //! memory second, and allocates the buffers itself (`ALLOC_BUFFERS`): as DMA-BUF the
 //! consumer gets the ring's buffers themselves (the program renders into the one
 //! PipeWire gives it, see [`GpuState`]); as shared memory the PipeWire thread copies
-//! the submitted ring buffer into a memory file.
+//! the submitted ring buffer into a memory file (a tiled one is read by the GPU).
 
 use crate::gpu::{self, Bo};
+use crate::readback::Reader;
 use pipewire as pw;
 use pw::spa;
 use std::cell::RefCell;
@@ -229,6 +230,7 @@ impl Drop for MemBuf {
 /// ring buffers in turn, and `process` copies the submitted one into a memory buffer.
 struct GpuState {
     ring: Arc<Vec<Bo>>,
+    width: u32,
     height: u32,
     /// The negotiated format is DMA-BUF.
     dma: bool,
@@ -244,7 +246,20 @@ struct GpuState {
     last: Option<usize>,
     /// Shared memory: the next ring buffer to hand out.
     next: usize,
+    /// Shared memory, linear buffers: mapped when they are first copied.
     maps: Vec<Option<gpu::Map>>,
+    /// Shared memory, tiled buffers: opened for the first one. The error was reported.
+    reader: Option<Result<Reader, ()>>,
+}
+
+/// Bytes from one row to the next in shared memory: as in a linear ring buffer; tiled ones
+/// are read tightly packed.
+fn mem_stride(bo: &Bo, width: u32) -> u32 {
+    if bo.modifier == gpu::MOD_LINEAR {
+        bo.stride
+    } else {
+        width * 4
+    }
 }
 
 impl GpuState {
@@ -318,35 +333,62 @@ impl GpuState {
         if b.is_null() {
             return;
         }
-        if self.maps[i].is_none() {
-            match gpu::Map::new(&self.ring[i]) {
-                Ok(m) => self.maps[i] = Some(m),
-                Err(e) => eprintln!("touchveil: {e}"),
+        let stride = mem_stride(&self.ring[i], self.width);
+        let len = stride as usize * self.height as usize;
+        let out = match self.mem.get(&(b as usize)) {
+            Some(mem) if mem.len >= len => {
+                Some(unsafe { std::slice::from_raw_parts_mut(mem.ptr.cast::<u8>(), len) })
             }
-        }
-        let bo = &self.ring[i];
-        let len = bo.stride as usize * self.height as usize;
+            _ => None,
+        };
+        let copied = out.is_some_and(|out| self.copy(i, out));
+        let written = if copied { len } else { 0 };
         unsafe {
             let d = &mut *(*(*b).buffer).datas;
-            let mut written = 0;
-            if let (Some(map), Some(mem)) = (&self.maps[i], self.mem.get(&(b as usize))) {
-                if mem.len >= len {
-                    map.read(|src| {
-                        let start = bo.offset as usize;
-                        if let Some(src) = src.get(start..start + len) {
-                            std::ptr::copy_nonoverlapping(src.as_ptr(), mem.ptr.cast(), len);
-                            written = len;
-                        }
-                    });
-                }
-            }
             let chunk = &mut *d.chunk;
             chunk.offset = 0;
-            chunk.stride = bo.stride as i32;
+            chunk.stride = stride as i32;
             chunk.size = written as u32;
             chunk.flags = 0;
             stream.queue_raw_buffer(b);
         }
+    }
+
+    /// Copies ring buffer `i` into `out`, rows [`mem_stride`] apart.
+    fn copy(&mut self, i: usize, out: &mut [u8]) -> bool {
+        let bo = &self.ring[i];
+        if bo.modifier != gpu::MOD_LINEAR {
+            let reader = self.reader.get_or_insert_with(|| {
+                Reader::open(self.ring.len())
+                    .map_err(|e| eprintln!("touchveil: cannot read this GPU's buffers: {e}"))
+            });
+            let Ok(r) = reader else {
+                return false;
+            };
+            if let Err(e) = r.read(i, bo, (self.width, self.height), out) {
+                eprintln!("touchveil: cannot read this GPU's buffers: {e}");
+                self.reader = Some(Err(()));
+                return false;
+            }
+            return true;
+        }
+        if self.maps[i].is_none() {
+            match gpu::Map::new(bo) {
+                Ok(m) => self.maps[i] = Some(m),
+                Err(e) => eprintln!("touchveil: {e}"),
+            }
+        }
+        let Some(map) = &self.maps[i] else {
+            return false;
+        };
+        let start = bo.offset as usize;
+        map.read(|src| match src.get(start..start + out.len()) {
+            Some(src) => {
+                out.copy_from_slice(src);
+                true
+            }
+            None => false,
+        })
     }
 
     /// PipeWire made a buffer: give it a ring buffer (DMA-BUF) or memory.
@@ -371,8 +413,8 @@ impl GpuState {
                 (*b).user_data = i as *mut libc::c_void;
                 self.attached.insert(i, b);
             } else {
-                let stride = self.ring[0].stride as usize;
-                let len = stride * self.height as usize;
+                let stride = mem_stride(&self.ring[0], self.width);
+                let len = stride as usize * self.height as usize;
                 let Ok(mem) = mem_buffer(len) else {
                     return;
                 };
@@ -435,9 +477,12 @@ fn run_gpu(
     let err = |e: pw::Error| format!("PipeWire: {e}");
     let bo = &ring[0];
     let (stride, size, modifier) = (bo.stride, bo.size, bo.modifier);
+    let mem_stride = mem_stride(bo, w);
     let state = Rc::new(RefCell::new(GpuState {
         maps: (0..ring.len()).map(|_| None).collect(),
+        reader: None,
         ring: ring.clone(),
+        width: w,
         height: h,
         dma: false,
         attached: HashMap::new(),
@@ -493,7 +538,7 @@ fn run_gpu(
                     spa::sys::SPA_DATA_DmaBuf,
                 )
             } else {
-                buffers_param_typed(4, stride, stride * h, spa::sys::SPA_DATA_MemFd)
+                buffers_param_typed(4, mem_stride, mem_stride * h, spa::sys::SPA_DATA_MemFd)
             };
             if let Some(pod) = spa::pod::Pod::from_bytes(&bytes) {
                 let _ = stream.update_params(&mut [pod]);

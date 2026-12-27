@@ -72,8 +72,9 @@ pub(super) fn parse_app_line(line: &str) -> Option<AppLine> {
             // On the picture and not too small.
             let x = x.clamp(0.0, 1.0 - MIN_SIDE);
             let y = y.clamp(0.0, 1.0 - MIN_SIDE);
-            let bw = bw.clamp(MIN_SIDE, 1.0 - x);
-            let bh = bh.clamp(MIN_SIDE, 1.0 - y);
+            // Rounding can leave a hair less than MIN_SIDE at the far edges.
+            let bw = bw.clamp(MIN_SIDE, (1.0 - x).max(MIN_SIDE));
+            let bh = bh.clamp(MIN_SIDE, (1.0 - y).max(MIN_SIDE));
             Some(AppLine::Button {
                 id,
                 rect: [x, y, bw, bh],
@@ -573,6 +574,11 @@ mod tests {
                 label: String::new(),
             })
         );
+        // Completely past the far corner.
+        match parse_app_line("button 4 5 1 0.5 0.5 0 x") {
+            Some(AppLine::Button { rect, .. }) => assert_eq!(rect[2..], [MIN_SIDE; 2]),
+            other => panic!("{other:?}"),
+        }
         assert_eq!(
             parse_app_line("button-on 4 1"),
             Some(AppLine::On { id: 4, on: true })
